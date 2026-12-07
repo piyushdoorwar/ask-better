@@ -11,7 +11,10 @@ const storeUrl =
   "https://chromewebstore.google.com/detail/askbetter/eelecokniegejkbbklgdpnhmhgfkfpif?hl=en";
 
 function parseUserCount(html) {
-  const match = html.match(/>([\d,.]+\s*[KMB]?\+?)\s+users</i);
+  // The listing renders the count either as "22 users" in one element or as
+  // <span>22</span><span>users</span>, depending on which page variant Google
+  // serves, so allow a few tags between the number and the word.
+  const match = html.match(/>\s*([\d,.]+\s*[KMB]?\+?)\s*(?:<[^>]+>\s*){0,4}users\s*</i);
   if (!match) throw new Error("Chrome Web Store page did not contain a user count");
 
   return match[1].replaceAll(" ", "").toUpperCase();

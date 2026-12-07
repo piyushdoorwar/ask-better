@@ -20,6 +20,7 @@ jobs:
       contents: write
     outputs:
       changed: ${{ steps.persist.outputs.changed }}
+      sha: ${{ steps.persist.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,6 +48,7 @@ jobs:
           git commit -m "chore(site): refresh Chrome user count"
           git push origin HEAD:main
           echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   deploy:
     needs: refresh
@@ -56,3 +58,5 @@ jobs:
       pages: write
       id-token: write
     uses: ./.github/workflows/static.yml
+    with:
+      ref: ${{ needs.refresh.outputs.sha }}
