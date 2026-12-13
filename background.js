@@ -910,7 +910,7 @@ function anthropicFeatures(model) {
   const s = String(model || "").toLowerCase();
   const match = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:-|$)/.exec(s);
   if (!match) {
-    return { structuredOutput: false, effort: false };
+    return { structuredOutput: false, effort: false, refusalFallback: false };
   }
   const family = match[1];
   const major = Number(match[2]);
@@ -920,8 +920,17 @@ function anthropicFeatures(model) {
   const effort = family === "haiku"
     ? version >= 5
     : version >= 4.6 || (family === "opus" && version >= 4.5);
-  return { structuredOutput, effort };
+  // Server-side refusal fallbacks: when a safety classifier declines a request
+  // (often a false positive on security-flavoured prompts), the API retries it
+  // on a model of its choosing instead of returning an empty refusal. Offered
+  // on Fable/Mythos 5.1+, Opus 5+ and Sonnet 5.5+; Haiku has no fallback.
+  const refusalFallback = (family === "fable" || family === "mythos")
+    ? version >= 5.1
+    : family === "opus" ? version >= 5 : family === "sonnet" && version >= 5.5;
+  return { structuredOutput, effort, refusalFallback };
 }
+
+const ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
 async function callAnthropic({ apiKey, model, prompt, preset, settings, mode, completionPass, variantCount, systemOverride }) {
   const system = systemOverride || buildSystemInstruction({ preset, settings, mode, completionPass, variantCount });
@@ -952,24 +961,42 @@ async function callAnthropic({ apiKey, model, prompt, preset, settings, mode, co
   if (Object.keys(outputConfig).length) {
     payload.output_config = outputConfig;
   }
+  if (features.refusalFallback) {
+    payload.fallbacks = "default";
+  }
 
   const url = "https://api.anthropic.com/v1/messages";
-  const headers = {
+  const baseHeaders = {
     "anthropic-version": "2023-06-01",
     "anthropic-dangerous-direct-browser-access": "true",
     "x-api-key": apiKey
   };
+  // Each optional field is dropped (once) when a 400 names it, so a model or
+  // key that rejects it degrades to a plain request. The system prompt still
+  // describes the JSON shape and parsePhraseVariants repairs loose output.
+  const optionalFields = [
+    { key: "fallbacks", pattern: /fallback|anthropic-beta|beta header/i },
+    { key: "output_config", pattern: /output_config|effort|format|schema|structured/i }
+  ];
+  let attemptPayload = payload;
   let data;
-  try {
-    data = await postProviderJson(url, headers, payload);
-  } catch (error) {
-    if (!payload.output_config || !isOptionalParamRejection(error, /output_config|effort|format|schema|structured/i)) {
-      throw error;
+  for (;;) {
+    const headers = attemptPayload.fallbacks
+      ? { ...baseHeaders, "anthropic-beta": ANTHROPIC_FALLBACK_BETA }
+      : baseHeaders;
+    try {
+      data = await postProviderJson(url, headers, attemptPayload);
+      break;
+    } catch (error) {
+      const rejected = optionalFields.find(
+        (field) => attemptPayload[field.key] && isOptionalParamRejection(error, field.pattern)
+      );
+      if (!rejected) {
+        throw error;
+      }
+      const { [rejected.key]: _dropped, ...fallback } = attemptPayload;
+      attemptPayload = fallback;
     }
-    // The system prompt still describes the JSON shape and parsePhraseVariants
-    // repairs loose output, so dropping the optional fields stays usable.
-    const { output_config: _dropped, ...fallback } = payload;
-    data = await postProviderJson(url, headers, fallback);
   }
 
   const text = extractAnthropicText(data).trim();

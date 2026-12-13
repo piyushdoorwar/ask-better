@@ -155,12 +155,17 @@ test("per-model request tuning", () => {
   assert.equal(bg.isOpenAIReasoningModel("gpt-4o"), false);
 
   const f = (m) => ({ ...bg.anthropicFeatures(m) });
-  assert.deepEqual(f("claude-opus-5-5"), { structuredOutput: true, effort: true });
-  assert.deepEqual(f("claude-sonnet-4-6"), { structuredOutput: true, effort: true });
-  assert.deepEqual(f("claude-haiku-4-5-20251001"), { structuredOutput: true, effort: false });
-  assert.deepEqual(f("claude-haiku-5-5"), { structuredOutput: true, effort: true });
-  assert.deepEqual(f("claude-sonnet-4-20250514"), { structuredOutput: false, effort: false });
-  assert.deepEqual(f("claude-3-5-haiku-20241022"), { structuredOutput: false, effort: false });
+  assert.deepEqual(f("claude-opus-5-5"), { structuredOutput: true, effort: true, refusalFallback: true });
+  assert.deepEqual(f("claude-sonnet-4-6"), { structuredOutput: true, effort: true, refusalFallback: false });
+  assert.deepEqual(f("claude-haiku-4-5-20251001"), { structuredOutput: true, effort: false, refusalFallback: false });
+  assert.deepEqual(f("claude-haiku-5-5"), { structuredOutput: true, effort: true, refusalFallback: false });
+  assert.deepEqual(f("claude-sonnet-4-20250514"), { structuredOutput: false, effort: false, refusalFallback: false });
+  assert.deepEqual(f("claude-3-5-haiku-20241022"), { structuredOutput: false, effort: false, refusalFallback: false });
+  assert.equal(f("claude-sonnet-5-5").refusalFallback, true);
+  assert.equal(f("claude-sonnet-5").refusalFallback, false);
+  assert.equal(f("claude-fable-5-2").refusalFallback, true);
+  assert.equal(f("claude-fable-5").refusalFallback, false);
+  assert.equal(f("claude-opus-4-8").refusalFallback, false);
 });
 
 test("estimateCostUsd picks the right price row", () => {
@@ -251,7 +256,44 @@ test("Anthropic: no assistant prefill; JSON via output_config; low effort", asyn
   assert.equal(body.output_config.format.type, "json_schema");
   assert.equal(body.output_config.effort, "low");
   assert.equal(body.thinking, undefined);
+  assert.equal(body.fallbacks, "default");
+  assert.equal(calls[0].headers["anthropic-beta"], "server-side-fallback-2026-07-01");
   assert.equal(result.text, '{"variants":["a","b"]}');
+});
+
+test("Anthropic: drops refusal fallbacks and their beta header when rejected", async () => {
+  const settings = await defaults();
+  const calls = scriptFetch(context, [
+    () => ({ status: 400, json: { error: { message: "fallbacks: Extra inputs are not permitted" } } }),
+    () => anthropicReply("plain")
+  ]);
+  const result = await bg.callAnthropic({ apiKey: "k", model: "claude-opus-5-5", prompt: "hi", preset: "structured", settings, mode: "ask_better", variantCount: 2 });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.fallbacks, undefined);
+  assert.equal(calls[1].headers["anthropic-beta"], undefined);
+  assert.equal(calls[1].body.output_config.effort, "low", "other optional fields stay");
+  assert.equal(result.text, "plain");
+});
+
+test("Anthropic: no refusal fallbacks on Haiku", async () => {
+  const settings = await defaults();
+  const calls = scriptFetch(context, [() => anthropicReply("ok")]);
+  await bg.callAnthropic({ apiKey: "k", model: "claude-haiku-5-5", prompt: "hi", preset: "structured", settings, mode: "ask_better" });
+  assert.equal(calls[0].body.fallbacks, undefined);
+  assert.equal(calls[0].headers["anthropic-beta"], undefined);
+  assert.equal(calls[0].body.output_config.effort, "low");
+});
+
+test("Anthropic: a fallback reply is read from its text blocks only", async () => {
+  const settings = await defaults();
+  scriptFetch(context, [() => ({ json: {
+    model: "claude-opus-4-8",
+    content: [{ type: "fallback", from_model: "claude-opus-5-5" }, { type: "text", text: "served" }],
+    stop_reason: "end_turn",
+    usage: { input_tokens: 1, output_tokens: 1 }
+  } })]);
+  const result = await bg.callAnthropic({ apiKey: "k", model: "claude-opus-5-5", prompt: "hi", preset: "structured", settings, mode: "ask_better" });
+  assert.equal(result.text, "served");
 });
 
 test("Anthropic: retries once without output_config when a model rejects it", async () => {
