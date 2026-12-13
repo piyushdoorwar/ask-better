@@ -158,6 +158,7 @@ test("per-model request tuning", () => {
   assert.deepEqual(f("claude-opus-5-5"), { structuredOutput: true, effort: true });
   assert.deepEqual(f("claude-sonnet-4-6"), { structuredOutput: true, effort: true });
   assert.deepEqual(f("claude-haiku-4-5-20251001"), { structuredOutput: true, effort: false });
+  assert.deepEqual(f("claude-haiku-5-5"), { structuredOutput: true, effort: true });
   assert.deepEqual(f("claude-sonnet-4-20250514"), { structuredOutput: false, effort: false });
   assert.deepEqual(f("claude-3-5-haiku-20241022"), { structuredOutput: false, effort: false });
 });

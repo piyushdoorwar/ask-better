@@ -880,7 +880,8 @@ function hasOpenAIRefusal(data) {
 
 // Claude models from the 4.x generation onward support `output_config.effort`
 // and/or structured outputs; claude-3.x supports neither. Haiku 4.5 and
-// Sonnet 4.5 have structured outputs but reject `effort`.
+// Sonnet 4.5 have structured outputs but reject `effort`. Haiku 5.5 accepts
+// `effort` and defaults to medium, so it needs "low" sent explicitly.
 function anthropicFeatures(model) {
   const s = String(model || "").toLowerCase();
   const match = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:-|$)/.exec(s);
@@ -892,7 +893,9 @@ function anthropicFeatures(model) {
   const minor = match[3] ? Number(match[3]) : 0;
   const version = major + minor / 10;
   const structuredOutput = version >= 4.5 || (family === "opus" && version >= 4.1);
-  const effort = family !== "haiku" && (version >= 4.6 || (family === "opus" && version >= 4.5));
+  const effort = family === "haiku"
+    ? version >= 5
+    : version >= 4.6 || (family === "opus" && version >= 4.5);
   return { structuredOutput, effort };
 }
 

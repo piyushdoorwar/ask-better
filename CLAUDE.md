@@ -327,7 +327,7 @@ If every layer fails, `parsePhraseVariants` returns `[]` rather than handing the
 **Per-model tuning (Oct 2026 refresh):** all three providers bill thinking/reasoning tokens out of the output ceiling, so `MAX_OUTPUT_TOKENS` is 8192 and each call asks for the lightest thinking the model allows:
 - **Gemini** — `geminiThinkingConfig()`: Gemini 3+ and 2.5 Pro get `thinkingLevel: "low"`, 2.5 Flash/Flash-Lite get `thinkingBudget: 0`. `temperature: 0.1` is sent only below Gemini 3 (Google advises keeping Gemini 3 at its default 1.0).
 - **OpenAI** — `isOpenAIReasoningModel()` (gpt-5+ / o-series) adds `reasoning: { effort: "low" }`; `store: false`; `input` is a user message array.
-- **Anthropic** — `anthropicFeatures()` decides `output_config.effort: "low"` (Opus 4.5+, Sonnet/Opus/Fable 4.6+, not Haiku) and structured output (4.5+, Opus 4.1). No `thinking` param is sent (the newest models can't disable it; effort controls it).
+- **Anthropic** — `anthropicFeatures()` decides `output_config.effort: "low"` (Opus 4.5+, Sonnet/Opus/Fable/Mythos 4.6+, Haiku 5+; not Haiku 4.5, which rejects it) and structured output (4.5+, Opus 4.1). No `thinking` param is sent (the newest models can't disable it; effort controls it).
 - Each optional field is **retried once without it** on a 400 that names it (`isOptionalParamRejection`), so a new model that rejects a knob degrades instead of failing. Empty responses are classified: refusal / safety block → `MODEL_REFUSED`, ran out of tokens → `OUTPUT_LIMIT` (`providerOutputError`, surfaced through `mapProviderError` via `error.code`).
 - Seeds: `gemini-3.5-flash`, `gpt-5.5`, `claude-sonnet-5-5`.
 
