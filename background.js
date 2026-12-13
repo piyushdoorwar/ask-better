@@ -734,15 +734,61 @@ async function runProviderRequest(timeoutMs, run) {
   }
 }
 
+// One automatic retry for a provider that is briefly overloaded (5xx / 529)
+// or asks us to slow down for a few seconds (429 with a short Retry-After).
+// Quota and billing 429s are not retried: waiting will not fix them. The
+// retry shares the request's timeout, so a slow provider never doubles it.
+const TRANSIENT_STATUSES = new Set([500, 502, 503, 504, 529]);
+const TRANSIENT_RETRY_DELAY_MS = 1000;
+const MAX_RETRY_AFTER_MS = 8000;
+
+function transientRetryDelayMs(response, details) {
+  const status = Number(response && response.status);
+  const header = response && response.headers && typeof response.headers.get === "function"
+    ? response.headers.get("retry-after")
+    : null;
+  const seconds = header != null && /^\d+(\.\d+)?$/.test(String(header).trim()) ? Number(header) : NaN;
+  const hinted = Number.isFinite(seconds) ? seconds * 1000 : NaN;
+  if (status === 429) {
+    if (isQuotaMessage(details) || !Number.isFinite(hinted) || hinted > MAX_RETRY_AFTER_MS) {
+      return -1;
+    }
+    return Math.max(hinted, 250);
+  }
+  if (TRANSIENT_STATUSES.has(status)) {
+    return Number.isFinite(hinted) ? Math.min(Math.max(hinted, 250), MAX_RETRY_AFTER_MS) : TRANSIENT_RETRY_DELAY_MS;
+  }
+  return -1;
+}
+
+function isQuotaMessage(message) {
+  return /quota|billing|credit|insufficient|exceeded your current|spend limit|plan and billing/i.test(String(message || ""));
+}
+
+function sleepUnlessAborted(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (signal) {
+      signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        resolve();
+      }, { once: true });
+    }
+  });
+}
+
 async function postProviderJson(url, headers, body) {
   return await runProviderRequest(GENERATION_TIMEOUT_MS, async (signal) => {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify(body),
-      signal
-    });
-    if (!response.ok) {
+    for (let attempt = 0; ; attempt += 1) {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+        signal
+      });
+      if (response.ok) {
+        return await response.json();
+      }
       let details = "";
       try {
         details = readApiErrorMessage(await response.json());
@@ -752,11 +798,18 @@ async function postProviderJson(url, headers, body) {
       if (signal.aborted) {
         throw providerTimeoutError();
       }
+      const delay = attempt === 0 ? transientRetryDelayMs(response, details) : -1;
+      if (delay >= 0) {
+        await sleepUnlessAborted(delay, signal);
+        if (signal.aborted) {
+          throw providerTimeoutError();
+        }
+        continue;
+      }
       const error = new Error(details || `Provider request failed (${response.status})`);
       error.status = response.status;
       throw error;
     }
-    return await response.json();
   });
 }
 
@@ -1475,6 +1528,11 @@ function buildSystemInstruction({ preset, settings, mode, completionPass, varian
   return parts.join(" ");
 }
 
+function clipProviderDetail(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  return clean.length > 180 ? `${clean.slice(0, 177)}...` : clean;
+}
+
 function mapProviderError(error) {
   const status = Number(error && error.status);
   if (error && error.code) {
@@ -1484,7 +1542,11 @@ function mapProviderError(error) {
     return { ok: false, code: "UNAUTHORIZED", message: `Invalid API key (${status}).` };
   }
   if (status === 429) {
-    return { ok: false, code: "RATE_LIMIT", message: "Rate limit reached (429)." };
+    const details = String(error && error.message || "").trim();
+    if (isQuotaMessage(details)) {
+      return { ok: false, code: "RATE_LIMIT", message: `Quota or billing limit reached (429): ${clipProviderDetail(details)}` };
+    }
+    return { ok: false, code: "RATE_LIMIT", message: "Rate limit reached (429). Wait a moment and try again." };
   }
   if (status >= 500 && status < 600) {
     return { ok: false, code: "PROVIDER_DOWN", message: "Provider is temporarily unavailable." };

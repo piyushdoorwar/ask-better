@@ -175,6 +175,8 @@ Pattern: **Message-based communication** between background script, content scri
 
 **Timeouts / keepalive:** every provider call goes through `runProviderRequest(timeoutMs, run)` — an `AbortController` timeout (90s generation, 20s model list / key test) that throws `code: "TIMEOUT"`, plus a refcounted keepalive (`chrome.runtime.getPlatformInfo()` every 20s) so Chrome doesn't stop the service worker mid-request. `recordUsage` / `recordHistory` / `saveButtonOffset` run through `enqueueStorageWrite` so concurrent completions don't lose entries.
 
+**Transient errors:** `postProviderJson` retries a generation call once, inside the same timeout, when the provider is briefly overloaded (500/502/503/504/529, after `Retry-After` or 1s, capped at 8s) or returns a 429 with a `Retry-After` of 8s or less. Quota and billing 429s (`isQuotaMessage`) are never retried; `mapProviderError` shows them as "Quota or billing limit reached (429): <provider detail>" so the user can tell a spend limit from a short rate limit.
+
 **Other message types:** `ASKBETTER_REFINE` `{ base, instruction, site }` → follow-up refinement of preview text; `ASKBETTER_GET_PUBLIC_SETTINGS`, `ASKBETTER_TEST_KEY`, `ASKBETTER_FETCH_MODELS`, `ASKBETTER_GET/SAVE_BUTTON_OFFSET`, and the `ASKBETTER_TRIGGER_OPTIMIZE` shortcut dispatch.
 
 ### State Management
@@ -613,7 +615,7 @@ npm run check    # node --check on every extension script
 ```
 
 - `tests/helpers/load.js` runs the classic (non-module) scripts in a `vm` context with a permissive `chrome` stub and an in-memory `chrome.storage.local` (`context.chrome.__store`). Top-level `const`s are not context properties, so pass the names you need in `expose`; exposed functions return plain main-realm copies so `assert.deepStrictEqual` works.
-- `tests/background.test.js`: output parsing (`parsePhraseVariants` / JSON repair), prompt↔transport JSON agreement (`wantsJsonOutput` vs `buildSystemInstruction`), model filters against `tests/fixtures/models.js`, per-model tuning, pricing, usage extraction, error mapping, sender check, storage-queue concurrency, timeouts, and provider request shapes/fallbacks against a scripted `fetch` (no prefill on Anthropic, `output_config`, OpenAI format fallback, Gemini 3 config, truncation retry).
+- `tests/background.test.js`: output parsing (`parsePhraseVariants` / JSON repair), prompt↔transport JSON agreement (`wantsJsonOutput` vs `buildSystemInstruction`), model filters against `tests/fixtures/models.js`, per-model tuning, pricing, retired-model healing, transient retries, usage extraction, error mapping, sender check, storage-queue concurrency, timeouts, and provider request shapes/fallbacks against a scripted `fetch` (no prefill on Anthropic, `output_config`, refusal fallbacks, OpenAI format fallback, Gemini 3 config, truncation retry).
 - `tests/content-core.test.js`: diff, usage footer, offsets, IME detection from `content/core.js` with a fake `document`.
 - Not covered: writing into the real ProseMirror / Quill composers and the injected UI — those need a browser (Playwright) and are checked by hand.
 - CI (`.github/workflows/ci.yml`) runs `check` + `test` on every push/PR; `release.yml` runs them before packaging. When you add a model family or change a filter, add it to the fixtures.

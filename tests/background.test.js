@@ -37,10 +37,11 @@ function scriptFetch(ctx, handlers) {
     calls.push({ url, body, headers: init.headers });
     const handler = handlers.shift();
     if (!handler) throw new Error(`unexpected fetch ${url}`);
-    const { status = 200, json } = await handler(url, body);
+    const { status = 200, json, headers = {} } = await handler(url, body);
     return {
       ok: status >= 200 && status < 300,
       status,
+      headers: { get: (name) => headers[String(name).toLowerCase()] ?? null },
       json: async () => json,
       text: async () => JSON.stringify(json)
     };
@@ -344,6 +345,7 @@ test("rewriteText: a truncated reply is retried, and a failed retry keeps the fi
   delete context.chrome.__store.usageLog;
   scriptFetch(context, [
     () => anthropicReply("A long rewrite that was cut", { stop_reason: "max_tokens" }),
+    () => ({ status: 503, json: { error: { message: "overloaded" } } }),
     () => ({ status: 503, json: { error: { message: "overloaded" } } })
   ]);
   const result = await bg.rewriteText({ prompt: "write a thing", preset: "structured", site: "chatgpt", settings, variantCount: 1 });
@@ -399,4 +401,36 @@ test("rewriteText: other errors are not treated as a retired model", async () =>
   assert.equal(result.ok, false);
   assert.equal(result.code, "UNAUTHORIZED");
   assert.equal(calls.length, 1);
+});
+
+test("provider calls retry once on a brief overload", async () => {
+  const settings = await defaults();
+  const calls = scriptFetch(context, [
+    () => ({ status: 529, json: { error: { message: "Overloaded" } }, headers: { "retry-after": "0" } }),
+    () => anthropicReply("after retry")
+  ]);
+  const result = await bg.callAnthropic({ apiKey: "k", model: "claude-sonnet-5-5", prompt: "hi", preset: "structured", settings, mode: "ask_better" });
+  assert.equal(calls.length, 2);
+  assert.equal(result.text, "after retry");
+});
+
+test("provider calls retry a 429 only when told to wait briefly", async () => {
+  const settings = await defaults();
+  let calls = scriptFetch(context, [
+    () => ({ status: 429, json: { error: { message: "rate limited" } }, headers: { "retry-after": "0" } }),
+    () => anthropicReply("ok")
+  ]);
+  await bg.callAnthropic({ apiKey: "k", model: "claude-sonnet-5-5", prompt: "hi", preset: "structured", settings, mode: "ask_better" });
+  assert.equal(calls.length, 2);
+
+  calls = scriptFetch(context, [() => ({ status: 429, json: { error: { message: "rate limited" } }, headers: { "retry-after": "60" } })]);
+  await assert.rejects(bg.callAnthropic({ apiKey: "k", model: "claude-sonnet-5-5", prompt: "hi", preset: "structured", settings, mode: "ask_better" }));
+  assert.equal(calls.length, 1, "a long wait is not retried");
+
+  calls = scriptFetch(context, [() => ({ status: 429, json: { error: { message: "You exceeded your current quota, please check your plan and billing details." } }, headers: { "retry-after": "1" } })]);
+  const error = await bg.callOpenAI({ apiKey: "k", model: "gpt-5.5", prompt: "hi", preset: "structured", settings, mode: "ask_better" }).catch((e) => e);
+  assert.equal(calls.length, 1, "a quota error is not retried");
+  const mapped = bg.mapProviderError(error);
+  assert.equal(mapped.code, "RATE_LIMIT");
+  assert.match(mapped.message, /^Quota or billing limit reached \(429\): You exceeded your current quota/);
 });
