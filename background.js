@@ -121,20 +121,44 @@ async function recordHistoryNow(entry) {
 // back to a mid-tier estimate. The UI always labels the resulting figure as
 // approximate — it is a guide, not a bill.
 const PRICING_PER_MTOK = {
+  // Gemini 3.6+ Flash is $0.75 / $3.75 until 2026-12-31 and $1.50 / $7.50 from
+  // 2027-01-01; the standing price is used. Older 2.5 models keep their rates.
   gemini: [
-    { test: /flash-lite/, input: 0.10, output: 0.40 },
-    { test: /flash/, input: 0.30, output: 2.50 },
-    { test: /pro/, input: 1.25, output: 10.0 },
-    { test: /./, input: 0.30, output: 2.50 }
+    { test: /^gemini-2\.5-flash-lite/, input: 0.10, output: 0.40 },
+    { test: /^gemini-3\.1-flash-lite/, input: 0.25, output: 1.50 },
+    { test: /flash-lite/, input: 0.30, output: 2.50 },
+    { test: /^gemini-2\.5-flash/, input: 0.30, output: 2.50 },
+    { test: /flash/, input: 1.50, output: 7.50 },
+    { test: /^gemini-2\.5-pro/, input: 1.25, output: 10.0 },
+    { test: /pro/, input: 2.0, output: 12.0 },
+    { test: /./, input: 1.50, output: 7.50 }
   ],
   openai: [
+    { test: /^gpt-6-astra/, input: 10.0, output: 50.0 },
+    { test: /astra/, input: 8.0, output: 40.0 },
+    { test: /^gpt-5\.\d+-sol/, input: 5.0, output: 30.0 },
+    { test: /sol/, input: 2.0, output: 10.0 },
+    { test: /^gpt-5\.\d+-terra/, input: 2.0, output: 12.0 },
+    { test: /terra/, input: 1.0, output: 5.0 },
+    { test: /^gpt-5\.\d+-luna/, input: 0.20, output: 1.20 },
+    { test: /luna/, input: 0.10, output: 0.50 },
+    { test: /^gpt-5\.\d+-nano/, input: 0.20, output: 1.25 },
     { test: /nano/, input: 0.05, output: 0.40 },
+    { test: /^gpt-5\.\d+-mini/, input: 0.75, output: 4.50 },
+    { test: /^gpt-4\.1-mini/, input: 0.40, output: 1.60 },
     { test: /mini|small/, input: 0.15, output: 0.60 },
     { test: /^o\d|(^|-)o-/, input: 1.10, output: 4.40 },
+    { test: /^gpt-5\.5/, input: 5.0, output: 30.0 },
+    { test: /^gpt-5\.4/, input: 2.50, output: 15.0 },
+    { test: /^gpt-5\.[23]/, input: 1.75, output: 14.0 },
+    { test: /^gpt-5/, input: 1.25, output: 10.0 },
+    { test: /^gpt-4\.1/, input: 2.0, output: 8.0 },
     { test: /./, input: 2.50, output: 10.0 }
   ],
   anthropic: [
+    { test: /haiku-5/, input: 0.10, output: 0.50 },
     { test: /haiku/, input: 1.0, output: 5.0 },
+    { test: /(fable|mythos)-5-2/, input: 8.0, output: 40.0 },
     { test: /fable|mythos/, input: 10.0, output: 50.0 },
     { test: /opus-5-5/, input: 4.0, output: 20.0 },
     { test: /opus-(4-[5-9]|5)/, input: 5.0, output: 25.0 },

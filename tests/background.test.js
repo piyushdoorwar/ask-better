@@ -172,6 +172,17 @@ test("estimateCostUsd picks the right price row", () => {
   assert.equal(per("anthropic", "claude-sonnet-4-6"), 3);
   assert.equal(per("anthropic", "claude-haiku-4-5"), 1);
   assert.equal(per("anthropic", "claude-fable-5-1"), 10);
+  assert.equal(per("anthropic", "claude-fable-5-2"), 8);
+  assert.equal(per("anthropic", "claude-haiku-5-5"), 0.1);
+  assert.equal(per("gemini", "gemini-3.8-flash"), 1.5);
+  assert.equal(per("gemini", "gemini-3.5-flash-lite"), 0.3);
+  assert.equal(per("gemini", "gemini-2.5-flash-lite"), 0.1);
+  assert.equal(per("gemini", "gemini-3.1-pro-preview"), 2);
+  assert.equal(per("openai", "gpt-5.5"), 5);
+  assert.equal(per("openai", "gpt-5.4-mini"), 0.75);
+  assert.equal(per("openai", "gpt-6.1-sol"), 2);
+  assert.equal(per("openai", "gpt-6-astra"), 10);
+  assert.equal(per("openai", "gpt-4o"), 2.5);
   assert.equal(bg.estimateCostUsd("gemini", "gemini-3.5-flash", 0, 0), null);
 });
 
