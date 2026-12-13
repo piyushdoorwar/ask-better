@@ -16,7 +16,7 @@ const EXPOSE = [
   "extractGeminiUsage", "extractOpenAIUsage", "extractAnthropicUsage", "extractAnthropicText",
   "mapProviderError", "isExtensionPageSender", "recordHistory", "recordUsage", "readSettings",
   "callAnthropic", "callOpenAI", "callGemini", "rewriteText", "runProviderRequest",
-  "DEFAULT_SETTINGS"
+  "isRetiredModelError", "DEFAULT_SETTINGS"
 ];
 
 function load() {
@@ -357,5 +357,46 @@ test("rewriteText: an untruncated reply ending in ':' is not retried", async () 
   const calls = scriptFetch(context, [() => anthropicReply("Use this format:")]);
   const result = await bg.rewriteText({ prompt: "x", preset: "structured", site: "chatgpt", settings, variantCount: 1 });
   assert.equal(result.ok, true);
+  assert.equal(calls.length, 1);
+});
+
+test("isRetiredModelError only matches model-not-found replies", () => {
+  const err = (status, message) => Object.assign(new Error(message), { status });
+  assert.equal(bg.isRetiredModelError(err(404, "model: claude-opus-4-1")), true);
+  assert.equal(bg.isRetiredModelError(err(404, "The model `gpt-4.5` does not exist or you do not have access to it.")), true);
+  assert.equal(bg.isRetiredModelError(err(404, "models/gemini-2.0-flash is not found for API version v1beta")), true);
+  assert.equal(bg.isRetiredModelError(err(400, "The model gemini-2.0-flash has been shut down.")), true);
+  assert.equal(bg.isRetiredModelError(err(400, "output_config: Extra inputs are not permitted for this model")), false);
+  assert.equal(bg.isRetiredModelError(err(429, "model is overloaded")), false);
+  assert.equal(bg.isRetiredModelError(err(404, "Not Found")), false);
+});
+
+test("rewriteText: a retired model is replaced from the live list and stored", async () => {
+  const settings = await defaults({ provider: "anthropic", anthropicApiKey: "k", anthropicKeyVerified: true, anthropicModel: "claude-opus-4-1", enableAI: true });
+  context.chrome.__store.modelCache = { anthropic: { models: ["claude-opus-4-1"], ts: Date.now(), v: 2 }, gemini: { models: ["gemini-3.8-flash"], ts: 1, v: 2 } };
+  const calls = scriptFetch(context, [
+    () => ({ status: 404, json: { type: "error", error: { type: "not_found_error", message: "model: claude-opus-4-1" } } }),
+    () => ({ json: { data: [
+      { id: "claude-fable-5-2", created_at: "2026-11-01T00:00:00Z" },
+      { id: "claude-sonnet-5-5", created_at: "2026-09-01T00:00:00Z" }
+    ] } }),
+    () => anthropicReply("healed rewrite")
+  ]);
+  const result = await bg.rewriteText({ prompt: "write a thing", preset: "structured", site: "chatgpt", settings, variantCount: 1 });
+  assert.equal(result.ok, true);
+  assert.equal(result.optimizedPrompt, "healed rewrite");
+  assert.equal(calls[2].body.model, "claude-sonnet-5-5", "prefers the seed model over the newest");
+  assert.equal(result.usage.model, "claude-sonnet-5-5");
+  assert.equal(context.chrome.__store.settings.anthropicModel, "claude-sonnet-5-5");
+  assert.equal(context.chrome.__store.modelCache.anthropic, undefined, "stale cached list is dropped");
+  assert.ok(context.chrome.__store.modelCache.gemini, "other providers' lists stay");
+});
+
+test("rewriteText: other errors are not treated as a retired model", async () => {
+  const settings = await defaults({ provider: "anthropic", anthropicApiKey: "k", anthropicKeyVerified: true, anthropicModel: "claude-sonnet-5-5", enableAI: true });
+  const calls = scriptFetch(context, [() => ({ status: 401, json: { error: { message: "invalid x-api-key" } } })]);
+  const result = await bg.rewriteText({ prompt: "write a thing", preset: "structured", site: "chatgpt", settings, variantCount: 1 });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "UNAUTHORIZED");
   assert.equal(calls.length, 1);
 });

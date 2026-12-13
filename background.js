@@ -422,7 +422,7 @@ async function optimizePrompt(message) {
 async function rewriteText({ prompt, preset, site, settings, variantCount }) {
   const mode = "ask_better";
   const apiKey = getApiKeyForProvider(settings);
-  const model = getModelForProvider(settings);
+  let model = getModelForProvider(settings);
   const provider = normalizeProvider(settings.provider);
   const count = normalizeAskBetterOptionCount(variantCount);
 
@@ -440,7 +440,9 @@ async function rewriteText({ prompt, preset, site, settings, variantCount }) {
 
   let primary;
   try {
-    primary = await callProvider({ provider, apiKey, model, prompt, preset, settings, mode, variantCount: count });
+    const healed = await callProviderHealingModel({ provider, apiKey, model, prompt, preset, settings, mode, variantCount: count });
+    primary = healed.result;
+    model = healed.model;
   } catch (error) {
     return mapProviderError(error);
   }
@@ -514,7 +516,7 @@ async function refineText(message) {
   const site = normalizeSite(message.site);
   const settings = await readSettings();
   const apiKey = getApiKeyForProvider(settings);
-  const model = getModelForProvider(settings);
+  let model = getModelForProvider(settings);
   const provider = normalizeProvider(settings.provider);
 
   if (!base) {
@@ -532,7 +534,9 @@ async function refineText(message) {
   try {
     const systemOverride = buildRefineInstruction();
     const userText = `Text to revise:\n${base}\n\nRequested change: ${instruction}`;
-    const result = await callProvider({ provider, apiKey, model, prompt: userText, settings, mode: "ask_better", systemOverride });
+    const healed = await callProviderHealingModel({ provider, apiKey, model, prompt: userText, settings, mode: "ask_better", systemOverride });
+    const result = healed.result;
+    model = healed.model;
     const refined = String(result.text || "").trim();
     if (!refined) {
       return { ok: false, code: "EMPTY_MODEL_OUTPUT", message: "Model returned an empty response." };
@@ -597,6 +601,78 @@ async function callProvider({ provider, apiKey, model, prompt, preset, settings,
     return await callAnthropic({ apiKey, model, prompt, preset, settings, mode, completionPass, variantCount, systemOverride });
   }
   return await callGemini({ apiKey, model, prompt, preset, settings, mode, completionPass, variantCount, systemOverride });
+}
+
+// A model the user picked can be retired by its provider. The popup/options
+// pages self-heal the dropdown, but only when they are opened, so without this
+// every rewrite would fail until the user happened to visit them. On a
+// "model not found" style error, pick a replacement from the live list (the
+// seed model when offered, else the newest), retry once, and store it.
+// Resolves to { result, model } where model is the one that answered.
+async function callProviderHealingModel(args) {
+  try {
+    return { result: await callProvider(args), model: args.model };
+  } catch (error) {
+    if (!isRetiredModelError(error)) {
+      throw error;
+    }
+    const replacement = await findReplacementModel(args.provider, args.apiKey, args.model);
+    if (!replacement) {
+      throw error;
+    }
+    const result = await callProvider({ ...args, model: replacement });
+    await persistHealedModel(args.provider, args.model, replacement);
+    return { result, model: replacement };
+  }
+}
+
+function isRetiredModelError(error) {
+  const status = Number(error && error.status);
+  const message = String(error && error.message || "");
+  if (!/model/i.test(message)) {
+    return false;
+  }
+  return status === 404
+    || (status === 400 && /not found|does not exist|deprecated|retired|discontinued|shut down|no longer (available|served)/i.test(message));
+}
+
+const MODEL_SETTING_FIELD = { gemini: "geminiModel", openai: "openaiModel", anthropic: "anthropicModel" };
+
+async function findReplacementModel(provider, apiKey, failedModel) {
+  let listed;
+  try {
+    listed = await fetchModelsForProvider({ provider, apiKey });
+  } catch (_error) {
+    return "";
+  }
+  const models = listed && listed.ok && Array.isArray(listed.models)
+    ? listed.models.filter((m) => m && m !== failedModel)
+    : [];
+  if (!models.length) {
+    return "";
+  }
+  const seed = DEFAULT_SETTINGS[MODEL_SETTING_FIELD[normalizeProvider(provider)]];
+  return models.includes(seed) ? seed : models[0];
+}
+
+function persistHealedModel(provider, failedModel, replacement) {
+  const p = normalizeProvider(provider);
+  const field = MODEL_SETTING_FIELD[p];
+  return enqueueStorageWrite(async () => {
+    const stored = await chrome.storage.local.get(["settings", "modelCache"]);
+    const raw = stored.settings || {};
+    const current = getModelForProvider({ ...raw, provider: p });
+    if (current !== failedModel) {
+      return; // the user changed it meanwhile
+    }
+    const update = { settings: { ...raw, [field]: replacement } };
+    const cache = stored.modelCache && typeof stored.modelCache === "object" ? { ...stored.modelCache } : null;
+    if (cache && cache[p]) {
+      delete cache[p]; // the cached list still offers the retired model
+      update.modelCache = cache;
+    }
+    await chrome.storage.local.set(update);
+  }).catch(() => {});
 }
 
 // Generation can legitimately take a while on a slow/thinking model; listing
@@ -1702,7 +1778,7 @@ async function capturePhraseBetterSelectionInTab(tabId, frameId, nonce) {
 
 async function generatePhraseBetterOptions({ prompt, settings, count }) {
   const apiKey = getApiKeyForProvider(settings);
-  const model = getModelForProvider(settings);
+  let model = getModelForProvider(settings);
   const provider = normalizeProvider(settings.provider);
   const variantCount = normalizePhraseBetterOptionCount(count);
 
@@ -1716,7 +1792,9 @@ async function generatePhraseBetterOptions({ prompt, settings, count }) {
 
   try {
     const mode = "phrase_better";
-    const raw = await callProvider({ provider, apiKey, model, prompt, preset: "grammar", settings, mode, variantCount });
+    const healed = await callProviderHealingModel({ provider, apiKey, model, prompt, preset: "grammar", settings, mode, variantCount });
+    const raw = healed.result;
+    model = healed.model;
     // Billed regardless of whether the output parses.
     const costUsd = estimateCostUsd(provider, model, raw.usage && raw.usage.inputTokens, raw.usage && raw.usage.outputTokens);
     await recordUsage({ provider, model, mode, usage: raw.usage, costUsd });
