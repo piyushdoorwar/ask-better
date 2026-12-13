@@ -4,7 +4,7 @@ const DEFAULT_SETTINGS = {
   geminiModel: "gemini-3.8-flash",
   geminiKeyVerified: false,
   openaiApiKey: "",
-  openaiModel: "gpt-5.5",
+  openaiModel: "gpt-6.1-terra",
   openaiKeyVerified: false,
   anthropicApiKey: "",
   anthropicModel: "claude-sonnet-5-5",

@@ -4,7 +4,7 @@ const DEFAULT_SETTINGS = {
   geminiModel: "gemini-3.8-flash",
   geminiKeyVerified: false,
   openaiApiKey: "",
-  openaiModel: "gpt-5.5",
+  openaiModel: "gpt-6.1-terra",
   openaiKeyVerified: false,
   anthropicApiKey: "",
   anthropicModel: "claude-sonnet-5-5",
@@ -288,6 +288,7 @@ function getPhraseModifierClauses(settings) {
 
 chrome.runtime.onInstalled.addListener(async () => {
   await ensureDefaults();
+  await migrateModelsToRewriteTiers();
   await syncPhraseBetterContextMenu();
 });
 
@@ -1174,7 +1175,6 @@ async function fetchModelsForProvider(payload) {
 // These predicates keep the live list to the "main" general-purpose chat models
 // so the dropdown stays clean (and small) as providers keep adding SKUs, without
 // needing a code change each time a new flagship lands.
-const MODEL_FETCH_LIMIT = 12;
 
 // Allow-lists, not block-lists: providers keep adding non-chat SKUs (robotics,
 // computer-use, image, TTS, live audio...) whose names we can't predict, and
@@ -1185,6 +1185,40 @@ const GEMINI_CHAT_MODEL = /^gemini-\d+(\.\d+)?-(pro|flash|flash-lite)(-preview)?
 // specialised ones that the Responses text call can't serve or that are tuned
 // for something else (codex, deep-research, pro = minutes-long high reasoning).
 const OPENAI_NON_CHAT = /(audio|realtime|transcribe|tts|search|image|embedding|moderation|instruct|vision|codex|deep-research|computer|oss|pro|turbo|chat-latest|-\d+k)/;
+
+// The dropdown offers only models that suit a quick rewrite: per provider the
+// newest model of a balanced tier and of a fast, cheap tier, in that order (the
+// first entry is what a stale selection heals to). Flagships (Opus, Fable,
+// Gemini Pro, GPT Astra) are slow and costly for rephrasing, so they are left
+// out. The newest model of each tier is taken from the already sorted live
+// list, so new releases still appear without a code change.
+const REWRITE_MODEL_TIERS = {
+  anthropic: [/^claude-sonnet-/, /^claude-haiku-/],
+  gemini: [/^gemini-\d+(\.\d+)?-flash$/, /^gemini-\d+(\.\d+)?-flash-lite$/],
+  openai: [/^gpt-\d+(\.\d+)?-terra$/, /^gpt-\d+(\.\d+)?-luna$/]
+};
+// If an account offers none of the tiers above, show a few of its newest chat
+// models rather than an empty dropdown.
+const REWRITE_MODEL_FALLBACK_COUNT = 3;
+
+function pickRewriteModels(provider, sortedIds) {
+  const ids = Array.isArray(sortedIds) ? sortedIds.filter(Boolean) : [];
+  const tiers = REWRITE_MODEL_TIERS[normalizeProvider(provider)] || [];
+  const picked = [];
+  for (const tier of tiers) {
+    const match = ids.find((id) => tier.test(String(id).toLowerCase()));
+    if (match && !picked.includes(match)) {
+      picked.push(match);
+    }
+  }
+  return picked.length ? picked : ids.slice(0, REWRITE_MODEL_FALLBACK_COUNT);
+}
+
+function isRewriteTierModel(provider, model) {
+  const tiers = REWRITE_MODEL_TIERS[normalizeProvider(provider)] || [];
+  const id = String(model || "").toLowerCase();
+  return tiers.some((tier) => tier.test(id));
+}
 
 function isMainGeminiModel(id) {
   return GEMINI_CHAT_MODEL.test(String(id || "").toLowerCase());
@@ -1217,9 +1251,8 @@ async function fetchGeminiModels(apiKey) {
     .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
     .map((m) => String(m.name || "").replace(/^models\//, ""))
     .filter(isMainGeminiModel)
-    .sort(compareGeminiModels)
-    .slice(0, MODEL_FETCH_LIMIT);
-  return { ok: true, models: ids };
+    .sort(compareGeminiModels);
+  return { ok: true, models: pickRewriteModels("gemini", ids) };
 }
 
 async function fetchOpenAIModels(apiKey) {
@@ -1231,9 +1264,8 @@ async function fetchOpenAIModels(apiKey) {
     .filter((m) => isMainOpenAIModel(m && m.id))
     .sort((a, b) => (Number(b.created) || 0) - (Number(a.created) || 0))
     .map((m) => String(m.id || ""))
-    .filter(Boolean)
-    .slice(0, MODEL_FETCH_LIMIT);
-  return { ok: true, models: ids };
+    .filter(Boolean);
+  return { ok: true, models: pickRewriteModels("openai", ids) };
 }
 
 async function fetchAnthropicModels(apiKey) {
@@ -1249,9 +1281,8 @@ async function fetchAnthropicModels(apiKey) {
     .filter((m) => String(m.id || "").toLowerCase().startsWith("claude-"))
     .sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")))
     .map((m) => String(m.id || ""))
-    .filter(Boolean)
-    .slice(0, MODEL_FETCH_LIMIT);
-  return { ok: true, models: ids };
+    .filter(Boolean);
+  return { ok: true, models: pickRewriteModels("anthropic", ids) };
 }
 
 async function testKey(payload) {
@@ -1691,6 +1722,30 @@ function isSiteEnabled(settings, site) {
     return !!settings.enableClaude;
   }
   return !!settings.enableChatGPT;
+}
+
+// The dropdowns now offer only rewrite-tier models (REWRITE_MODEL_TIERS). On
+// install or update, move a stored model outside those tiers (an Opus, Pro or
+// flagship pick from an older version) to the seed, so it does not keep being
+// used just because the popup was never reopened. Runs on install/update only:
+// an account without the tiers keeps whatever the dropdown offered it.
+async function migrateModelsToRewriteTiers() {
+  await enqueueStorageWrite(async () => {
+    const stored = await chrome.storage.local.get(["settings"]);
+    const raw = stored.settings || {};
+    const next = { ...raw };
+    let changed = false;
+    for (const [provider, field] of Object.entries(MODEL_SETTING_FIELD)) {
+      const current = String(raw[field] || "").trim().replace(/^models\//, "");
+      if (current && !isRewriteTierModel(provider, current)) {
+        next[field] = DEFAULT_SETTINGS[field];
+        changed = true;
+      }
+    }
+    if (changed) {
+      await chrome.storage.local.set({ settings: next });
+    }
+  }).catch(() => {});
 }
 
 async function ensureDefaults() {

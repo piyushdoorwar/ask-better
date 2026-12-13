@@ -16,7 +16,8 @@ const EXPOSE = [
   "extractGeminiUsage", "extractOpenAIUsage", "extractAnthropicUsage", "extractAnthropicText",
   "mapProviderError", "isExtensionPageSender", "recordHistory", "recordUsage", "readSettings",
   "callAnthropic", "callOpenAI", "callGemini", "rewriteText", "runProviderRequest",
-  "isRetiredModelError", "DEFAULT_SETTINGS"
+  "isRetiredModelError", "pickRewriteModels", "isRewriteTierModel", "migrateModelsToRewriteTiers",
+  "DEFAULT_SETTINGS"
 ];
 
 function load() {
@@ -433,4 +434,42 @@ test("provider calls retry a 429 only when told to wait briefly", async () => {
   const mapped = bg.mapProviderError(error);
   assert.equal(mapped.code, "RATE_LIMIT");
   assert.match(mapped.message, /^Quota or billing limit reached \(429\): You exceeded your current quota/);
+});
+
+test("pickRewriteModels keeps the newest balanced and fast model per provider", () => {
+  const pick = (provider, ids) => [...bg.pickRewriteModels(provider, ids)];
+  assert.deepEqual(pick("anthropic", [
+    "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-sonnet-5", "claude-opus-4-8", "claude-haiku-4-5-20251001"
+  ]), ["claude-sonnet-5-5", "claude-haiku-5-5"]);
+  assert.deepEqual(pick("gemini", [
+    "gemini-3.9-pro-preview", "gemini-3.9-flash-preview", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "gemini-2.5-pro"
+  ]), ["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
+  assert.deepEqual(pick("openai", [
+    "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4-mini"
+  ]), ["gpt-6.1-terra", "gpt-6-luna"]);
+  assert.deepEqual(pick("openai", ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-4o"]), ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"], "falls back to a few newest when no tier matches");
+  assert.deepEqual(pick("anthropic", []), []);
+});
+
+test("DEFAULT_SETTINGS seeds are rewrite-tier models", () => {
+  assert.equal(bg.isRewriteTierModel("anthropic", bg.DEFAULT_SETTINGS.anthropicModel), true);
+  assert.equal(bg.isRewriteTierModel("gemini", bg.DEFAULT_SETTINGS.geminiModel), true);
+  assert.equal(bg.isRewriteTierModel("openai", bg.DEFAULT_SETTINGS.openaiModel), true);
+  assert.equal(bg.isRewriteTierModel("anthropic", "claude-opus-5-5"), false);
+});
+
+test("migrateModelsToRewriteTiers moves flagship picks to the seed and keeps the rest", async () => {
+  context.chrome.__store.settings = {
+    provider: "anthropic",
+    anthropicApiKey: "k",
+    anthropicModel: "claude-opus-5-5",
+    geminiModel: "models/gemini-3.1-pro-preview",
+    openaiModel: "gpt-6-luna"
+  };
+  await bg.migrateModelsToRewriteTiers();
+  const stored = context.chrome.__store.settings;
+  assert.equal(stored.anthropicModel, bg.DEFAULT_SETTINGS.anthropicModel);
+  assert.equal(stored.geminiModel, bg.DEFAULT_SETTINGS.geminiModel);
+  assert.equal(stored.openaiModel, "gpt-6-luna");
+  assert.equal(stored.anthropicApiKey, "k", "other settings stay");
 });

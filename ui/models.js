@@ -17,7 +17,8 @@ const MODEL_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h
 // Bump when the background's model filters change, so lists cached under the
 // old filter (e.g. ones that still contained robotics / image models) are
 // refetched immediately instead of lingering for up to a day.
-const MODEL_FILTER_VERSION = 2;
+// v3: lists trimmed to rewrite-tier models (REWRITE_MODEL_TIERS in background.js).
+const MODEL_FILTER_VERSION = 3;
 
 // Live models discovered for this page session (provider -> string[]).
 const MODELS_LIVE = { gemini: [], openai: [], anthropic: [] };
