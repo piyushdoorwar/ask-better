@@ -1,7 +1,7 @@
 const DEFAULT_SETTINGS = {
   provider: "gemini",
   geminiApiKey: "",
-  geminiModel: "gemini-3.5-flash",
+  geminiModel: "gemini-3.8-flash",
   geminiKeyVerified: false,
   openaiApiKey: "",
   openaiModel: "gpt-5.5",
