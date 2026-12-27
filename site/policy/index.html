@@ -46,7 +46,7 @@
       "about": {
         "@id": "https://askbetter.piyushdoorwar.com/#application"
       },
-      "dateModified": "2026-06-04",
+      "dateModified": "2026-12-27",
       "inLanguage": "en"
     }
   </script>
@@ -76,11 +76,11 @@
       <div class="wrap narrow">
         <span class="eyebrow">AskBetter Chrome extension</span>
         <h1>Privacy Policy</h1>
-        <p>AskBetter is local-first. Your prompts go only to the AI provider you choose; your settings, keys, and history stay in your browser. No backend server. No analytics or telemetry in the extension.</p>
+        <p>AskBetter stores your settings, keys and history in your browser. It uses your key to contact your chosen provider directly when you verify the key, check available models or request a rewrite. The developer never receives your keys or prompts.</p>
         <div class="meta">
-          <span>Last updated: October 2026</span>
-          <span>Extension data collection: none</span>
-          <span class="warn">Third-party AI: optional, user-controlled</span>
+          <span>Updated <time datetime="2026-12-27">December 27, 2026</time></span>
+          <span>No extension telemetry</span>
+          <span>You choose the AI provider</span>
         </div>
       </div>
     </section>
@@ -94,7 +94,7 @@
           <section class="prose-card">
             <h2><span class="num">02</span>Data Collection</h2>
             <p>AskBetter does <strong>not</strong> collect, store, sell, or transmit personal data to the developer. The Extension does not require accounts, logins, or identity information.</p>
-            <p class="callout">No developer analytics. No hidden telemetry.</p>
+            <p class="callout">The Extension has no analytics or telemetry. Section 08 covers website analytics.</p>
           </section>
           <section class="prose-card">
             <h2><span class="num">03</span>Local Data Storage</h2>
@@ -102,42 +102,44 @@
             <ul>
               <li><strong>Settings:</strong> provider, model, presets, custom presets, custom prompt additions, toggles, and the Optimize button's position on each site.</li>
               <li><strong>API keys:</strong> your Gemini, OpenAI, and/or Anthropic keys.</li>
-              <li><strong>Prompt history:</strong> the text of your most recent 100 rewrites (the original and the result, each up to 4,000 characters), including text you rephrased on other websites with Phrase Better and Refine results. Shown in the History view and kept until you clear it.</li>
-              <li><strong>Usage log:</strong> one entry per successful request with its time, provider, model, mode, token counts, and an estimated cost. It contains no prompt text, powers the Reports view, and is pruned to the last 30 days.</li>
-              <li><strong>Model list cache:</strong> the models each provider offers, refreshed at most once a day.</li>
+              <li><strong>Prompt history</strong> keeps the last 100 rewrites, including Phrase Better and Refine. It saves the input and first suggestion (up to 4,000 characters each) even if you discard the result. For Refine, the input is the rewrite you asked to revise.</li>
+              <li><strong>Usage log</strong> records the time, provider, model, mode, token counts and estimated cost of successful requests for Reports. It contains no prompt text. Each new entry removes records older than 30 days and limits the log to 5,000 entries.</li>
+              <li><strong>Model list cache</strong> stores compatible model IDs, a filter version and a timestamp. AskBetter normally reuses the list for 24 hours and may use a saved list if the provider is unreachable. It can refresh sooner when you verify a key or a model becomes unavailable.</li>
             </ul>
             <p><strong>Deleting your data:</strong> History → <em>Clear history</em> removes saved prompts. Models → API key → <em>Clear stored key &amp; data</em> removes everything listed above. Uninstalling the Extension also removes all of it.</p>
           </section>
           <section class="prose-card">
             <h2><span class="num">04</span>Prompts, Page Content, and Processing</h2>
-            <p>AskBetter reads prompt text from the ChatGPT, Claude, and Google Gemini input boxes only when you press Optimize (or its keyboard shortcut), and reads text you select on any web page only when you choose "Re-phrase with AskBetter" from the right-click menu.</p>
-            <p>The following is sent directly from your browser to the AI provider you selected, using your own API key:</p>
+            <p>When you request a rewrite, the Extension reads the prompt in your ChatGPT, Claude or Gemini chat box, or the text you selected for Phrase Better in an editable field.</p>
+            <p>What AskBetter sends directly to your chosen provider depends on the action you take.</p>
             <ul>
-              <li><strong>Optimize, Regenerate, and Refine:</strong> your prompt (for Refine, also the current rewrite and the change you asked for), the preset instructions, and any custom prompt additions.</li>
-              <li><strong>Phrase Better:</strong> the text you selected and your Phrase Better settings.</li>
-              <li><strong>Key verification and model list:</strong> your API key, to call the provider's list-models endpoint when you verify a key and when the model list refreshes (at most once a day).</li>
+              <li><strong>Optimize and Regenerate</strong> send your prompt, instructions for the selected preset and any custom prompt additions.</li>
+              <li><strong>Refine</strong> sends the current rewrite, the change you requested and a short revision instruction. It does not automatically resend the original prompt or preset.</li>
+              <li><strong>Phrase Better</strong> sends just the selected passage with instructions based on your preset and adjustments.</li>
+              <li><strong>Key verification and model discovery</strong> use your API key to request a list of models. These requests contain no prompt text.</li>
             </ul>
-            <p>AskBetter does not route any of this through a developer-controlled server.</p>
+            <p>AskBetter may retry a request with the same provider after a temporary error or if a model becomes unavailable. Requests go directly to the provider without passing through a developer server.</p>
+            <p><strong>Local edit checks in version 0.12.0.</strong> Before applying a suggestion, AskBetter checks locally whether the draft or selection has changed. For standard text inputs and text areas, Phrase Better temporarily keeps the full field value in the tab for this comparison. For rich text, it keeps the selected range and text. Only the selected passage goes to the provider. This version skips password and read-only fields.</p>
             <p>The developer does not access, store, or monitor your prompts, page selections, or AI outputs.</p>
           </section>
           <section class="prose-card">
             <h2><span class="num">05</span>API Keys and Credentials</h2>
-            <p>API keys you enter are stored only in <code>chrome.storage.local</code> on your device. They are read only by the Extension's own settings page and background service worker; the scripts AskBetter runs on ChatGPT, Claude, and Gemini never read them, and web pages cannot access them. Keys are sent only to the provider they belong to. The developer never receives your keys.</p>
+            <p>AskBetter stores keys in <code>chrome.storage.local</code> on your device. The popup, settings page and background service worker can read them. The scripts that add the Optimize button receive a flag indicating whether a key is available. AskBetter sends each key only to its provider to authenticate requests.</p>
             <p>You are responsible for managing and rotating your keys safely with the relevant provider.</p>
           </section>
           <section class="prose-card">
             <h2><span class="num">06</span>Third-Party Services</h2>
             <p>Third-party AI providers (Google Gemini, OpenAI, Anthropic) are optional and user-configured. What they do with the text you send, including any retention or use for training, is governed by their own privacy policies and the terms of your API account. The developer is not responsible for third-party data practices.</p>
             <p>Requests to OpenAI ask it not to store the response for later retrieval (<code>store: false</code>). Requests to Anthropic are made directly from your browser.</p>
-            <p class="callout">Connecting an external provider means your prompt is sent to that provider's servers.</p>
+            <p class="callout">When you request a rewrite, the provider processes your text on its servers.</p>
           </section>
           <section class="prose-card">
             <h2><span class="num">07</span>Permissions</h2>
             <p>AskBetter requests these browser permissions strictly to enable core features:</p>
             <ul>
               <li><strong>storage</strong> — saves your settings, API keys, prompt history, and usage log locally.</li>
-              <li><strong>Content scripts on ChatGPT, Claude, and Gemini</strong> — add the Optimize button to those sites' prompt boxes and write the rewrite you accept back into them. They run whenever you open those sites, but read the prompt only when you press Optimize.</li>
-              <li><strong>activeTab / scripting</strong> — after you choose "Re-phrase with AskBetter" on any page, read the selected text and show the suggestions there so you can apply one.</li>
+              <li><strong>Content scripts on ChatGPT, Claude and Gemini</strong> add the Optimize button, read the draft for your requested rewrite and put the result back in the chat box when you accept it. Version 0.12.0 rechecks the draft before replacing it.</li>
+              <li><strong>activeTab / scripting</strong> let Phrase Better read your selection in an editable field, show suggestions in the current tab and apply the one you choose. Section 04 describes the local edit checks.</li>
               <li><strong>contextMenus</strong> — adds the "Re-phrase with AskBetter" right-click action.</li>
               <li><strong>Host permissions</strong> for the Gemini, OpenAI, and Anthropic APIs — let the Extension call those providers directly to rewrite text, verify keys, and list models.</li>
             </ul>

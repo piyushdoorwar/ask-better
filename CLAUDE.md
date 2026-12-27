@@ -511,7 +511,7 @@ Full settings page accessible from the popup or extension management UI.
 
 ### Landing Page (`/site/index.html`)
 
-Sections in order: sticky **topbar** (Get started / Features / Presets / Privacy / GitHub, collapsing to a `.nav-toggle` menu under 760px) → **hero** (pill, headline, a **Chrome extension** button that jumps to `#install` + View source, check list, and an HTML/CSS product mock of ChatGPT with the Optimize button and the preview card) → **Get started** (3 numbered `.step`s + 2 `.note`s) → **Features** (9 `.card`s) → **Phrase Better** split (bullets + a chooser mock) → **Presets** (4 category cards + a wide Phrase Better card, preset names as `.tags`) → **Privacy** (4 cards) → **CTA** (`#install`; the only store link — an **Add to Chrome** button carrying `<span id="storeUsers">`, which `scripts/fetch-store-stats.mjs` rewrites by regex — keep that exact markup) → **footer** + support modal (`#supportModal`, `hidden` attribute).
+Sections in order: sticky **topbar** (Get started / Features / What’s new / Presets / Privacy / GitHub, collapsing to a `.nav-toggle` menu at 860px and below) → **hero** (pill, headline, a **Chrome extension** button that jumps to `#install` + View source, check list, and an HTML/CSS product mock of ChatGPT with the Optimize button and the preview card) → **Get started** (3 numbered `.step`s + 2 `.note`s) → **Features** (9 `.card`s) → **What’s new** (release notes, token counts and model guide) → **Phrase Better** split (bullets + a chooser mock) → **Presets** (4 category cards + a wide Phrase Better card, preset names as `.tags`) → **Privacy** (4 cards) → **CTA** (`#install`; the only store link — an **Add to Chrome** button carrying `<span id="storeUsers">`, which `scripts/fetch-store-stats.mjs` rewrites by regex — keep that exact markup) → **footer** + support modal (`#supportModal`, `hidden` attribute).
 
 The site is not described as "open source" anywhere: the license (see the policy) is source-available, non-commercial.
 
@@ -527,7 +527,7 @@ Site icons are an **inline SVG sprite** at the top of `index.html` (`<symbol id=
 
 ### Site Scripts (`/site/app.js`)
 
-Four IIFEs: mobile nav toggle, scroll reveal, the hero mock loop (type rough prompt → press Optimize → show preview → accept into the composer; starts only once the mock is on screen), and the support modal (Esc / backdrop close, focus returns to the trigger).
+Four IIFEs: mobile nav toggle, scroll reveal, the hero demo (Optimize → preview → Refine → Accept, with manual pause and automatic pause offscreen or in hidden tabs), and the support modal (Esc / backdrop close, focus returns to the trigger).
 
 - **The hidden-until-revealed state is opt-in, not default.** `app.js` adds `js-reveal` to `<html>` as its very first statement, and `styles.css` scopes the hidden state to `.js-reveal [data-reveal]` (revealed via `.revealed`). A no-JS visitor, a script failure, or a non-executing crawler would otherwise see much of the page permanently invisible. **Never write an unscoped `[data-reveal]` hidden rule.**
 - The reveal IIFE reveals everything immediately when `IntersectionObserver` is unavailable.

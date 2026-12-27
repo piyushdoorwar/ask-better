@@ -2,8 +2,7 @@
 // running. If it never loads, the CSS leaves the content visible.
 document.documentElement.classList.add("js-reveal");
 
-const PREFERS_REDUCED_MOTION =
-  window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 // ── Mobile nav ────────────────────────────────────────────────────────────
 (function () {
@@ -32,7 +31,7 @@ const PREFERS_REDUCED_MOTION =
   const targets = document.querySelectorAll("[data-reveal]");
   const revealAll = () => targets.forEach((el) => el.classList.add("revealed"));
 
-  if (!("IntersectionObserver" in window) || PREFERS_REDUCED_MOTION) {
+  if (!("IntersectionObserver" in window) || reducedMotion.matches) {
     revealAll();
     return;
   }
@@ -51,76 +50,104 @@ const PREFERS_REDUCED_MOTION =
   targets.forEach((el) => obs.observe(el));
 })();
 
-// ── Hero mock: type a rough prompt, optimize, preview, accept ─────────────
+// The HTML starts at the preview so the example also works without JS.
+// Keep one pending step. Offscreen demos and background tabs use no timers.
 (function () {
   const mock = document.getElementById("mock");
-  const prompt = document.getElementById("mockPrompt");
-  const optBtn = document.getElementById("mockOpt");
-  if (!mock || !prompt || !optBtn) return;
+  if (!mock || !("IntersectionObserver" in window)) return;
 
-  const ROUGH = "write me an email about the q2 project status update for stakeholders";
-  const OPTIMIZED =
-    "Draft a concise Q2 project status email for stakeholders. Cover the key milestones reached, current blockers, and next steps. Keep the tone clear and professional.";
+  const prompt = mock.querySelector("#mockPrompt");
+  const preview = mock.querySelector(".preview-text");
+  const refinement = mock.querySelector(".preview-refine span");
+  const request = refinement.textContent;
+  const control = mock.querySelector("#demoControl");
+  const original = prompt.textContent;
+  const rewrite = preview.textContent;
+  const short = "Write a Q2 stakeholder email covering milestones, blockers and next steps.";
 
-  // The loop never ends, so under reduced motion hold the preview open
-  // instead: the mock still makes its point, it just stays still.
-  if (PREFERS_REDUCED_MOTION) {
-    prompt.textContent = ROUGH;
-    mock.classList.add("previewing");
-    return;
-  }
-
-  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-  async function type(text, delay) {
-    prompt.classList.add("typing");
-    for (let i = 1; i <= text.length; i++) {
-      prompt.textContent = text.slice(0, i);
-      await wait(delay + Math.random() * 24 - 12);
-    }
-    prompt.classList.remove("typing");
-  }
-
-  async function loop() {
-    for (;;) {
-      prompt.textContent = "";
-      await wait(700);
-      await type(ROUGH, 46);
-      await wait(700);
-
-      optBtn.classList.add("press");
-      await wait(220);
-      optBtn.classList.remove("press");
-      await wait(500);
-
-      mock.classList.add("previewing");
-      await wait(3200);
-
-      // Accept: the preview closes and the rewrite lands in the prompt box.
-      mock.classList.remove("previewing");
-      prompt.textContent = OPTIMIZED;
-      await wait(2800);
-    }
-  }
-
-  // Only animate while the hero is on screen.
-  let started = false;
-  const start = () => {
-    if (started) return;
-    started = true;
-    loop();
-  };
-  if ("IntersectionObserver" in window) {
-    const obs = new IntersectionObserver((entries) => {
-      if (entries.some((e) => e.isIntersecting)) {
-        obs.disconnect();
-        start();
+  function* demo() {
+    while (true) {
+      yield 2600;
+      mock.classList.add("refining");
+      yield 550;
+      preview.textContent = short;
+      refinement.textContent = "Describe a change…";
+      mock.classList.remove("refining");
+      mock.classList.add("refined");
+      yield 2300;
+      mock.classList.add("accepting");
+      yield 350;
+      prompt.textContent = short;
+      mock.classList.remove("accepting", "previewing");
+      yield 2700;
+      mock.classList.remove("refined");
+      preview.textContent = rewrite;
+      refinement.textContent = request;
+      prompt.classList.add("typing");
+      for (let i = 1; i <= original.length; i++) {
+        prompt.textContent = original.slice(0, i);
+        yield 34;
       }
-    });
-    obs.observe(mock);
-  } else {
-    start();
+      prompt.classList.remove("typing");
+      yield 550;
+      mock.classList.add("optimizing");
+      yield 400;
+      mock.classList.remove("optimizing");
+      mock.classList.add("previewing");
+    }
   }
+
+  let steps = demo();
+  let visible = false;
+  let paused = false;
+  let timer;
+  let due;
+  let remaining = 0;
+
+  function advance() {
+    remaining = steps.next().value;
+    due = performance.now() + remaining;
+    timer = setTimeout(advance, remaining);
+  }
+
+  function syncPlayback() {
+    const play = visible && !document.hidden && !paused && !reducedMotion.matches;
+    mock.classList.toggle("playing", play);
+    control.hidden = reducedMotion.matches;
+    control.textContent = paused ? "Play demo" : "Pause demo";
+    if (!play && timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+      remaining = Math.max(0, due - performance.now());
+    } else if (play && timer === undefined) {
+      due = performance.now() + remaining;
+      timer = setTimeout(advance, remaining);
+    }
+  }
+
+  control.addEventListener("click", () => {
+    paused = !paused;
+    syncPlayback();
+  });
+  reducedMotion.addEventListener("change", () => {
+    syncPlayback();
+    if (reducedMotion.matches) {
+      steps = demo();
+      remaining = 0;
+      mock.classList.remove("optimizing", "refining", "refined", "accepting");
+      mock.classList.add("previewing");
+      prompt.classList.remove("typing");
+      prompt.textContent = original;
+      preview.textContent = rewrite;
+      refinement.textContent = request;
+    }
+  });
+  document.addEventListener("visibilitychange", syncPlayback);
+  const observer = new IntersectionObserver((entries) => {
+    visible = entries[entries.length - 1].isIntersecting;
+    syncPlayback();
+  });
+  observer.observe(mock);
 })();
 
 // ── Support modal ─────────────────────────────────────────────────────────
