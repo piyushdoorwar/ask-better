@@ -261,11 +261,6 @@
   color: var(--ink);
 }
 
-.title-sub {
-  font-size: 13px;
-  color: var(--text-muted);
-}
-
 .top-actions {
   display: flex;
   align-items: center;
@@ -406,7 +401,7 @@
 
 .grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 
@@ -589,7 +584,7 @@ textarea:focus {
 /* ── Provider details (rendered by options.js) ───────────── */
 .provider-info {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
   margin-top: 20px;
   align-items: start;
@@ -640,6 +635,7 @@ textarea:focus {
 }
 
 .pi-val {
+  overflow-wrap: anywhere;
   color: var(--text);
   text-align: right;
   font-weight: 500;
@@ -766,7 +762,7 @@ textarea:focus {
 
 .preset-card-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   margin-bottom: 20px;
 }
@@ -1868,9 +1864,5 @@ textarea:focus {
 
   .report-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .title-sub {
-    display: none;
   }
 }

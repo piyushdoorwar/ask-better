@@ -103,7 +103,6 @@
         <header class="topbar">
           <div class="title-group">
             <h1>Settings</h1>
-            <span class="title-sub">Changes save automatically</span>
           </div>
           <div class="top-actions">
             <div id="statusMsg" class="status-chip" role="status" aria-live="polite" title="Auto-save enabled">
@@ -139,7 +138,7 @@
                     </svg>
                   </button>
                 </div>
-                <p class="section-sub">Choose the provider and model AskBetter uses. Add the provider's API key to load its live model list.</p>
+                <p class="section-sub">Choose a provider for both Ask Better and Phrase Better.</p>
               </div>
             </div>
             <div class="paused-notice" id="pausedNotice" role="status" hidden>
@@ -153,7 +152,7 @@
                   <div class="csel">
                     <select id="providerSelect" name="providerSelect" hidden>
                       <option value="gemini" data-icon="../assets/icons/ui/gemini-color.svg">Google Gemini</option>
-                      <option value="openai" data-icon="../assets/icons/ui/openai.svg">OpenAI ChatGPT</option>
+                      <option value="openai" data-icon="../assets/icons/ui/openai.svg">OpenAI</option>
                       <option value="anthropic" data-icon="../assets/icons/ui/claude-color.svg">Anthropic Claude</option>
                     </select>
                   </div>
@@ -173,10 +172,10 @@
                 <label id="modelLabel" for="modelSelect">Gemini model</label>
                 <div class="csel">
                   <!-- Options are populated at runtime from the provider's live
-                       model list (see ui/models.js / options.js renderModelOptions). -->
+                       model list (see ui/models.js / options.js fillModelSelect). -->
                   <select id="modelSelect" name="modelSelect" hidden></select>
                 </div>
-                <p class="model-hint" id="modelHint" hidden>Models load from the provider once your key is verified. <button type="button" class="link-btn" id="modelHintKeyBtn">Add API key</button></p>
+                <p class="model-hint" id="modelHint" hidden>Verify a key to see available models. <button type="button" class="link-btn" id="modelHintKeyBtn">Add API key</button></p>
               </div>
             </div>
             <div id="providerInfo" class="provider-info" aria-live="polite"></div>
@@ -424,7 +423,7 @@
                 <label for="defaultPreset">Default preset</label>
                 <select id="defaultPreset" name="defaultPreset" hidden>
                   <optgroup label="Core Rewrite">
-                    <option value="structured">Story structured</option>
+                    <option value="structured">Structured</option>
                     <option value="concise">Concise</option>
                     <option value="grammar">Fix grammar</option>
                     <option value="clarity">Improve clarity</option>
@@ -433,7 +432,7 @@
                     <option value="persuasive">Persuasive</option>
                     <option value="executive">Executive brief</option>
                     <option value="coaching">Coaching tone</option>
-                    <option value="email_rewrite">Email rephrase/rewrite</option>
+                    <option value="email_rewrite">Email rewrite</option>
                   </optgroup>
                   <optgroup label="Critical Thinking">
                     <option value="devils_advocate">Devil's advocate</option>
@@ -725,7 +724,7 @@
                 </svg>
                 Generate API key
               </a>
-              <span id="testKeyStatus"></span>
+              <span id="testKeyStatus" role="status"></span>
             </div>
           </div>
           <p class="note" id="apiKeyModalNote">Verifying checks the key with the provider, then locks it. Keys are stored in this browser only and are never synced or sent to any AskBetter server.</p>
@@ -842,7 +841,7 @@
     </div>
 
     <script src="models.js"></script>
-    <script src="vendor/chart.umd.min.js"></script>
+    <script src="select.js"></script>
     <script src="options.js"></script>
     <script src="reports.js"></script>
     <script src="history.js"></script>

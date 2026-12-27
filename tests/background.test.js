@@ -17,7 +17,7 @@ const EXPOSE = [
   "mapProviderError", "isExtensionPageSender", "recordHistory", "recordUsage", "readSettings",
   "callAnthropic", "callOpenAI", "callGemini", "rewriteText", "runProviderRequest",
   "isRetiredModelError", "pickRewriteModels", "isRewriteTierModel", "migrateModelsToRewriteTiers",
-  "DEFAULT_SETTINGS"
+  "DEFAULT_SETTINGS", "handleMessage", "generatePhraseBetterOptions"
 ];
 
 function load() {
@@ -378,7 +378,7 @@ test("rewriteText: a retired model is replaced from the live list and stored", a
   const settings = await defaults({ provider: "anthropic", anthropicApiKey: "k", anthropicKeyVerified: true, anthropicModel: "claude-opus-4-1", enableAI: true });
   context.chrome.__store.modelCache = { anthropic: { models: ["claude-opus-4-1"], ts: Date.now(), v: 2 }, gemini: { models: ["gemini-3.8-flash"], ts: 1, v: 2 } };
   const calls = scriptFetch(context, [
-    () => ({ status: 404, json: { type: "error", error: { type: "not_found_error", message: "model: claude-opus-4-1" } } }),
+    () => ({ status: 404, json: { type: "error", error: { type: "not_found_error", message: "model: claude-sonnet-5-6" } } }),
     () => ({ json: { data: [
       { id: "claude-fable-5-2", created_at: "2026-11-01T00:00:00Z" },
       { id: "claude-sonnet-5-5", created_at: "2026-09-01T00:00:00Z" }
@@ -388,7 +388,8 @@ test("rewriteText: a retired model is replaced from the live list and stored", a
   const result = await bg.rewriteText({ prompt: "write a thing", preset: "structured", site: "chatgpt", settings, variantCount: 1 });
   assert.equal(result.ok, true);
   assert.equal(result.optimizedPrompt, "healed rewrite");
-  assert.equal(calls[2].body.model, "claude-sonnet-5-5", "prefers the seed model over the newest");
+  assert.equal(calls[0].body.model, bg.DEFAULT_SETTINGS.anthropicModel, "a stale Opus pick is never sent");
+  assert.equal(calls[2].body.model, "claude-sonnet-5-5", "only retries with a rewrite model");
   assert.equal(result.usage.model, "claude-sonnet-5-5");
   assert.equal(context.chrome.__store.settings.anthropicModel, "claude-sonnet-5-5");
   assert.equal(context.chrome.__store.modelCache.anthropic, undefined, "stale cached list is dropped");
@@ -447,7 +448,10 @@ test("pickRewriteModels keeps the newest balanced and fast model per provider", 
   assert.deepEqual(pick("openai", [
     "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4-mini"
   ]), ["gpt-6.1-terra", "gpt-6-luna"]);
-  assert.deepEqual(pick("openai", ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-4o"]), ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini"], "falls back to a few newest when no tier matches");
+  assert.deepEqual(pick("openai", ["gpt-5.5", "gpt-5.4", "gpt-5.4-mini", "gpt-4o"]), ["gpt-5.4-mini"], "only offer lightweight alternatives");
+  assert.deepEqual(pick("anthropic", ["claude-opus-5-6", "claude-fable-5-2"]), []);
+  assert.deepEqual(pick("gemini", ["gemini-3.1-pro-preview", "gemini-3.5-flash-lite-tts"]), []);
+  assert.deepEqual(pick("openai", ["gpt-6.3-astra", "gpt-6.2-sol"]), []);
   assert.deepEqual(pick("anthropic", []), []);
 });
 
@@ -472,4 +476,107 @@ test("migrateModelsToRewriteTiers moves flagship picks to the seed and keeps the
   assert.equal(stored.geminiModel, bg.DEFAULT_SETTINGS.geminiModel);
   assert.equal(stored.openaiModel, "gpt-6-luna");
   assert.equal(stored.anthropicApiKey, "k", "other settings stay");
+});
+
+test("key verification returns the filtered catalogue in the same call", async () => {
+  const models = ["gemini-3.8-flash", "gemini-helium", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"]
+    .map(id => ({ name: "models/" + id, supportedGenerationMethods: ["generateContent"] }));
+  const calls = scriptFetch(context, [
+    () => ({ json: { models } }),
+    () => ({ json: { data: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"].map(id => ({ id })) } }),
+    () => ({ status: 401, json: {} })
+  ]);
+  const verify = provider => bg.handleMessage({ type: "ASKBETTER_TEST_KEY", payload: { provider, apiKey: "k" } });
+  assert.deepEqual((await verify("gemini")).models, ["gemini-helium", "gemini-3.5-flash-lite"]);
+  assert.deepEqual((await verify("anthropic")).models, ["claude-sonnet-5-6", "claude-haiku-5-5"]);
+  assert.equal(calls[1].headers["anthropic-version"], "2026-10-21");
+  assert.equal((await verify("openai")).code, "UNAUTHORIZED");
+  assert.equal(calls.length, 3);
+});
+
+test("Phrase Better single edits preserve paragraphs and literal paths without JSON", async () => {
+  const settings = await defaults({ provider: "gemini", geminiApiKey: "k" });
+  const reply = text => ({ json: { candidates: [{ content: { parts: [{ text }] }, finishReason: "STOP" }] } });
+  const calls = scriptFetch(context, [() => reply("Hi,\n\nThanks!"), () => reply("See C:\\new\\repo")]);
+  for (const text of ["Hi,\n\nThanks!", "See C:\\new\\repo"]) {
+    const result = await bg.generatePhraseBetterOptions({ prompt: text, settings, count: 1 });
+    assert.deepEqual(result.options, [text]);
+  }
+  const config = calls[0].body.generationConfig;
+  assert.equal(config.responseSchema, undefined);
+  assert.equal(config.temperature, undefined);
+  assert.equal(config.thinkingConfig.thinkingLevel, "minimal");
+  assert.equal(bg.geminiThinkingConfig("gemini-3.5-flash-lite").thinkingLevel, "minimal");
+});
+
+test("OpenAI direct edits skip reasoning on supported models and keep multi-option schemas", async () => {
+  const calls = scriptFetch(context, Array.from({ length: 3 }, () => () => ({ json: { output_text: "ok" } })));
+  for (const [model, preset] of [["gpt-6-luna", "grammar"], ["gpt-6.1-terra", "clarity"], ["gpt-6.1-terra", "structured"]]) {
+    await bg.callOpenAI({ apiKey: "k", model, prompt: "git status", preset, settings: {}, mode: "ask_better", variantCount: 2 });
+  }
+  assert.deepEqual(calls.map(call => call.body.reasoning.effort), ["none", "none", "low"]);
+  assert.equal(calls[0].body.text.format.strict, true);
+  assert.equal(calls[0].body.store, false);
+  assert.equal(calls[0].body.tools, undefined);
+  assert.equal(calls[0].body.input[0].content, "git status");
+});
+
+test("compact rewrite instructions retain custom styles, guidance and Phrase Better modifiers", () => {
+  const settings = {
+    customPresets: [{ id: "test", instruction: "Use an interview format." }],
+    customPromptAdditions: "Address the reader directly.", keepUserVoice: true,
+    phraseBetterHumanize: true, phraseBetterWit: true, phraseBetterPolish: true, phraseBetterKeepVoice: true
+  };
+  const ask = bg.buildSystemInstruction({ settings, preset: "test", mode: "ask_better", variantCount: 3 });
+  for (const part of ["interview format", "reader directly", "voice", "commands", "tool names", "exactly 3"]) {
+    assert.ok(ask.includes(part), part);
+  }
+  const phrase = bg.buildSystemInstruction({ settings, mode: "phrase_better", variantCount: 2 });
+  for (const part of ["voice", "wit", "Polish", "em dashes", "natural breaks", "exactly 2", "\\n"]) {
+    assert.ok(phrase.includes(part), part);
+  }
+  assert.ok(!phrase.includes("interview format"));
+});
+
+test("retired fast models stay in the fast tier during background recovery", async () => {
+  const settings = await defaults({ provider: "anthropic", anthropicApiKey: "k", anthropicModel: "claude-haiku-4-5" });
+  const calls = scriptFetch(context, [
+    () => ({ status: 404, json: { error: { message: "model not found" } } }),
+    () => ({ json: { data: [{ id: "claude-sonnet-5-6" }, { id: "claude-haiku-5-5" }] } }),
+    () => anthropicReply("OK")
+  ]);
+  const result = await bg.generatePhraseBetterOptions({ prompt: "hi", settings, count: 1 });
+  assert.equal(result.ok, true);
+  assert.equal(calls[2].body.model, "claude-haiku-5-5");
+  assert.equal(context.chrome.__store.settings.anthropicModel, "claude-haiku-5-5");
+});
+
+test("Phrase Better refuses password and read-only fields before capturing text", () => {
+  class Input {}
+  const input = Object.assign(new Input(), { type: "password", selectionStart: 0, selectionEnd: 5 });
+  const { exports: page } = loadScripts(["background.js"], {
+    expose: ["capturePhraseBetterSelectionOnPage"],
+    globals: { window: {}, document: { activeElement: input }, HTMLInputElement: Input, HTMLTextAreaElement: class {} }
+  });
+  assert.equal(page.capturePhraseBetterSelectionOnPage("1").ok, false);
+  Object.assign(input, { type: "text", readOnly: true });
+  assert.equal(page.capturePhraseBetterSelectionOnPage("2").ok, false);
+  input.readOnly = false;
+  assert.equal(page.capturePhraseBetterSelectionOnPage("3").ok, true);
+});
+
+test("Sonnet keeps structured output if only effort is rejected", async () => {
+  const calls = scriptFetch(context, [
+    () => ({ status: 400, json: { error: { message: "Unsupported output_config.effort" } } }),
+    () => anthropicReply('{"variants":["one","two"]}')
+  ]);
+  await bg.callAnthropic({
+    apiKey: "k", model: "claude-sonnet-5-6", mode: "phrase_better",
+    prompt: "test", settings: {}, variantCount: 2
+  });
+  assert.equal(calls[0].headers["anthropic-version"], "2026-10-21");
+  assert.equal(calls[0].body.output_config.effort, "low");
+  assert.equal(calls[1].body.output_config.effort, undefined);
+  assert.equal(calls[1].body.output_config.format.type, "json_schema");
+  assert.equal(bg.anthropicFeatures("claude-haiku-4-10").effort, false);
 });

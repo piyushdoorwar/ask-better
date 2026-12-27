@@ -1,13 +1,13 @@
 const DEFAULT_SETTINGS = {
   provider: "gemini",
   geminiApiKey: "",
-  geminiModel: "gemini-3.8-flash",
+  geminiModel: "gemini-helium",
   geminiKeyVerified: false,
   openaiApiKey: "",
   openaiModel: "gpt-6.1-terra",
   openaiKeyVerified: false,
   anthropicApiKey: "",
-  anthropicModel: "claude-sonnet-5-5",
+  anthropicModel: "claude-sonnet-5-6",
   anthropicKeyVerified: false,
   defaultPreset: "structured",
   askBetterOptionCount: 1,
@@ -33,18 +33,16 @@ const DEFAULT_SETTINGS = {
 const GEMINI_KEY_URL = "https://aistudio.google.com/apikey";
 const OPENAI_KEY_URL = "https://platform.openai.com/api-keys";
 const ANTHROPIC_KEY_URL = "https://console.anthropic.com/settings/keys";
-// Curated model lists (GEMINI_MODELS / OPENAI_MODELS / ANTHROPIC_MODELS) and the
-// live-fetch/merge/cache helpers live in models.js, loaded before this script.
 const SECTION_INFO_CONTENT = {
   models: {
     title: "Models",
     description: "This section controls which provider and model AskBetter calls for both Ask Better and Phrase Better.",
     points: [
-            "AskBetter supports Google Gemini, OpenAI, and Anthropic Claude.",
+      "AskBetter supports Google Gemini, OpenAI, and Anthropic Claude.",
       "Faster/lighter models usually respond quicker and cost less; larger models can improve rewrite quality.",
       "Your API keys are stored in this browser only and sent only to the provider they belong to.",
       "Use the API key button beside the provider to add a key. Verify key checks it with the provider, then locks it; the model list loads once the key is verified. Replace key swaps a verified key without clearing anything else.",
-      "The model list shows only chat/text models (no image, audio, embedding, or robotics models) and refreshes once a day.",
+      "The list refreshes daily and shows up to two models suited to rewriting. Replacing a key refreshes the list immediately.",
       "Clear stored key & data (in the API key dialog) removes all keys, settings, custom presets, history, and usage reports."
     ]
   },
@@ -89,8 +87,8 @@ const SECTION_INFO_CONTENT = {
     title: "Presets",
     description: "Presets define your default rewrite style for the Optimize button.",
     points: [
-      "Core Rewrite presets: Story structured, Concise, Fix grammar, Improve clarity.",
-      "Communication Style presets: Persuasive, Executive brief, Coaching tone, Email rephrase/rewrite.",
+      "Core Rewrite presets: Structured, Concise, Fix grammar, Improve clarity.",
+      "Communication Style presets: Persuasive, Executive brief, Coaching tone, Email rewrite.",
       "Critical Thinking presets: Devil's advocate, First principles, Risk audit.",
       "Build and Delivery presets: Technical spec, Implementation plan.",
       "Keep user voice preserves your writing tone and voice while applying the selected preset."
@@ -226,42 +224,31 @@ const providerInfoEl = document.getElementById("providerInfo");
 
 const PROVIDER_INFO = {
   gemini: {
-    free: true,
     endpoint: "generativelanguage.googleapis.com",
-    rows: [
-      { label: "Free API tier", value: "Available (rate-limited)", ok: true },
-      { label: "Requires billing", value: "No — free tier works out of the box", ok: true },
-      { label: "Rate limits", value: "15 req/min · 1,500 req/day (free tier)" },
-      { label: "Paid usage", value: "Pay-as-you-go via Google AI Studio" },
-    ],
-    note: "Best starting point — no credit card needed.",
+    balanced: "Helium or Flash",
+    fast: "Flash-Lite",
+    billing: "Free or paid, depending on model",
+    note: "Check your project’s limits in Google AI Studio."
   },
   openai: {
-    free: false,
     endpoint: "api.openai.com",
-    rows: [
-      { label: "Free API tier", value: "Not available", warn: true },
-      { label: "Requires billing", value: "Yes — prepaid credits required", warn: true },
-      { label: "Rate limits", value: "Tier-based; increases with usage history" },
-      { label: "Paid usage", value: "Credits purchased via platform.openai.com" },
-    ],
-    note: "Add credits at platform.openai.com before use.",
+    balanced: "Terra or Mini",
+    fast: "Luna or Nano",
+    billing: "OpenAI API account",
+    note: "API usage is billed separately from ChatGPT subscriptions."
   },
   anthropic: {
-    free: false,
     endpoint: "api.anthropic.com",
-    rows: [
-      { label: "Free API tier", value: "Not available", warn: true },
-      { label: "Requires billing", value: "Yes — prepaid credits required", warn: true },
-      { label: "Rate limits", value: "Tier-based; increases with usage history" },
-      { label: "Paid usage", value: "Credits purchased via console.anthropic.com" },
-    ],
-    note: "Add credits at console.anthropic.com before use.",
-  },
+    balanced: "Sonnet",
+    fast: "Haiku",
+    billing: "Claude API account",
+    note: "API usage is billed separately from Claude subscriptions."
+  }
 };
 
 let currentSettings = null;
 let keyLocked = false;
+let keyCheckId = 0;
 let customSaveTimer = 0;
 let statusResetTimer = 0;
 let lastInfoTriggerEl = null;
@@ -290,7 +277,7 @@ async function init() {
   bindExternalSettingsSync();
   bindHashRouting();
   applyHashRoute();
-  setStatus("Auto-save enabled");
+  setStatus("Auto-save on");
 }
 
 function bindHashRouting() {
@@ -409,6 +396,9 @@ function closeApiKeyModal() {
     return;
   }
   apiKeyModalEl.hidden = true;
+  keyCheckId++;
+  testKeyBtn.disabled = false;
+  testKeyStatus.textContent = "";
   // Abandoned "Replace key": the stored key is still verified, so re-lock.
   const meta = getProviderMeta((currentSettings && currentSettings.provider) || providerSelectEl.value);
   const storedVerified = !!(currentSettings && currentSettings[meta.verifiedField] && String(currentSettings[meta.keyField] || "").trim());
@@ -1129,7 +1119,9 @@ function bindSecurityActions() {
       return;
     }
 
-    testKeyStatus.textContent = "Testing...";
+    const check = ++keyCheckId;
+    testKeyBtn.disabled = true;
+    testKeyStatus.textContent = "Verifying…";
     testKeyStatus.className = "";
 
     const wasLocked = keyLocked;
@@ -1137,27 +1129,35 @@ function bindSecurityActions() {
       type: "ASKBETTER_TEST_KEY",
       payload: {
         provider,
-        apiKey,
-        model: modelSelectEl.value
+        apiKey
       }
     });
-    // The dialog can be closed and the provider switched while the check runs;
-    // the result still belongs to the provider it was started for, but the
-    // on-screen lock/model state must not be applied to a different provider.
-    const stillActive = normalizeProvider(currentSettings && currentSettings.provider) === provider;
+    if (check !== keyCheckId) return;
+    testKeyBtn.disabled = false;
+    const stillActive = normalizeProvider(currentSettings?.provider) === provider;
+    if (!stillActive || (!wasLocked && apiKeyEl.value.trim() !== apiKey) ||
+        (wasLocked && currentSettings[meta.keyField] !== apiKey)) {
+      testKeyStatus.textContent = "";
+      return;
+    }
 
+    if (response?.ok && !response.models?.length) {
+      testKeyStatus.textContent = "This key has no supported rewrite models. Try another key or provider.";
+      testKeyStatus.className = "warn";
+      return;
+    }
     if (response && response.ok) {
       await savePartial(
         {
           [meta.keyField]: apiKey,
-          [meta.verifiedField]: true
+          [meta.verifiedField]: true,
+          [meta.modelField]: chooseModel(response.models, currentSettings[meta.modelField])
         },
-        { silentStatus: true }
+        { silentStatus: true, verifiedModels: response.models, provider }
       );
-      if (!stillActive) {
-        setStatus(`${meta.providerName} key verified and saved.`, "ok");
-        return;
-      }
+      if (check !== keyCheckId || currentSettings.provider !== provider) return;
+      apiKeyEl.value = "";
+      renderProviderInfo(provider);
       keyLocked = true;
       applyKeyLockState();
       applyModelAvailability();
@@ -1167,7 +1167,7 @@ function bindSecurityActions() {
       testKeyStatus.className = "ok";
       setStatus(`${meta.providerName} key verified and saved.`, "ok");
       // Let the success register, then return to the now-unlocked model list.
-      setTimeout(closeApiKeyModal, 700);
+      setTimeout(() => { if (check === keyCheckId) closeApiKeyModal(); }, 700);
       return;
     }
 
@@ -1176,17 +1176,11 @@ function bindSecurityActions() {
     // errors and rate limits say nothing about the key, so they leave it alone.
     if (wasLocked && response && response.code === "UNAUTHORIZED") {
       await savePartial({ [meta.verifiedField]: false }, { silentStatus: true });
-      if (stillActive) {
-        keyLocked = false;
-        applyKeyLockState();
-        applyModelAvailability();
-        updateMissingKeyLinkVisibility();
-        renderProviderInfo(provider);
-      }
-    }
-    if (!stillActive) {
-      setStatus(`${meta.providerName} key verification failed.`, "warn");
-      return;
+      keyLocked = false;
+      applyKeyLockState();
+      applyModelAvailability();
+      updateMissingKeyLinkVisibility();
+      renderProviderInfo(provider);
     }
     testKeyStatus.textContent = (response && response.message) || "Test failed.";
     testKeyStatus.className = "warn";
@@ -1197,6 +1191,8 @@ function bindSecurityActions() {
   // also wiped history, reports and presets. Replace unlocks just the field;
   // the stored key keeps working until a new one verifies.
   replaceKeyBtn.addEventListener("click", () => {
+    keyCheckId++;
+    testKeyBtn.disabled = false;
     keyLocked = false;
     applyKeyLockState();
     apiKeyEl.value = "";
@@ -1215,6 +1211,7 @@ function bindSecurityActions() {
     if (!confirmed) {
       return;
     }
+    closeApiKeyModal();
     const defaults = { ...DEFAULT_SETTINGS };
     currentSettings = defaults;
     await chrome.storage.local.clear();
@@ -1245,7 +1242,12 @@ async function savePartial(partial, options) {
   };
   // Set first so the storage.onChanged echo of this write is recognised as ours.
   currentSettings = next;
-  await chrome.storage.local.set({ settings: next });
+  const update = { settings: next };
+  if (opts.verifiedModels) {
+    const { modelCache } = await chrome.storage.local.get(["modelCache"]);
+    update.modelCache = withModelCache(modelCache, opts.provider, opts.verifiedModels);
+  }
+  await chrome.storage.local.set(update);
   if (!opts.silentStatus) {
     setStatus("All changes saved.", "ok", true);
   }
@@ -1295,7 +1297,7 @@ function applyProviderUI() {
   providerSelectEl.value = provider;
   const meta = getProviderMeta(provider);
   const modelValue = String(currentSettings[meta.modelField] || meta.defaultModel).trim() || meta.defaultModel;
-  renderModelOptions(meta.models, modelValue);
+  fillModelSelect(modelSelectEl, provider, modelValue);
   if (modelLabelEl) {
     modelLabelEl.textContent = meta.modelLabel;
   }
@@ -1319,7 +1321,7 @@ function applyProviderUI() {
 // disabled and a hint points the user at the key field.
 function applyModelAvailability() {
   const available = keyLocked;
-  modelSelectEl.disabled = !available;
+  modelSelectEl.disabled = !available || emptyCatalogues.has(normalizeModelProvider(providerSelectEl.value));
   if (modelHintEl) {
     modelHintEl.hidden = available;
   }
@@ -1336,28 +1338,34 @@ function renderProviderInfo(provider) {
   const meta = getProviderMeta(provider);
   const storedKey = String(currentSettings && currentSettings[meta.keyField] || "").trim();
   const verified = !!(currentSettings && currentSettings[meta.verifiedField] && storedKey);
-  const statusText = verified ? "Connected & verified" : storedKey ? "Saved — verify to connect" : "API key not set";
+  const statusText = verified ? "Verified" : storedKey ? "Saved — verify to connect" : "API key not set";
   const statusClass = verified ? " pi-ok" : storedKey ? " pi-warn" : "";
   const statusRows = [
     { label: "Status", value: statusText, className: statusClass, dot: verified },
     { label: "Endpoint", value: info.endpoint },
-    { label: "Model list", value: "Auto-refreshes every 24h" }
+    { label: "Model list", value: "Refreshes daily" }
   ].map(r =>
     `<div class="pi-row">` +
     `<span class="pi-label">${r.label}</span>` +
     `<span class="pi-val${r.className || ""}">${r.dot ? '<span class="pi-dot" aria-hidden="true"></span>' : ""}${r.value}</span>` +
     `</div>`
   ).join("");
-  const rows = info.rows.map(r =>
+  const rows = [
+    { label: "Balanced", value: info.balanced },
+    { label: "Fast", value: info.fast },
+    { label: "Billing", value: info.billing }
+  ].map(r =>
     `<div class="pi-row">` +
     `<span class="pi-label">${r.label}</span>` +
-    `<span class="pi-val${r.ok ? " pi-ok" : r.warn ? " pi-warn" : ""}">${r.value}</span>` +
+    `<span class="pi-val">${r.value}</span>` +
     `</div>`
   ).join("");
   providerInfoEl.innerHTML =
-    `<div class="pi-panel"><div class="pi-rows">${statusRows}</div></div>` +
+    `<div class="pi-panel"><div class="pi-panel-title">Connection</div>
+      <div class="pi-rows">${statusRows}</div>
+      <p class="pi-note"><span class="pi-note-dot" aria-hidden="true"></span>Keys stay in this browser and go only to this provider.</p></div>` +
     `<div class="pi-panel">` +
-    `<div class="pi-panel-title">Provider details</div>` +
+    `<div class="pi-panel-title">Model guide</div>` +
     `<div class="pi-rows">${rows}</div>` +
     `<p class="pi-note"><span class="pi-note-dot" aria-hidden="true"></span>${info.note}</p>` +
     `</div>`;
@@ -1400,6 +1408,10 @@ function renderStatusSummary() {
     setStatus(`${meta.providerName} key missing.`, "warn");
     return;
   }
+  if (!currentSettings[meta.verifiedField]) {
+    setStatus(`Verify your ${meta.providerName} key.`, "warn");
+    return;
+  }
   setStatus(`${meta.providerName} ready.`, "ok", true);
 }
 
@@ -1417,31 +1429,9 @@ async function refreshModelDropdown(provider) {
   if (selected && selected !== stored) {
     await savePartial({ [meta.modelField]: selected }, { silentStatus: true });
   }
-  renderModelOptions(models, selected);
-}
-
-function renderModelOptions(models, selected) {
-  modelSelectEl.textContent = "";
-  const list = Array.isArray(models) ? models : [];
-  for (const model of list) {
-    const option = document.createElement("option");
-    option.value = model;
-    option.textContent = model;
-    modelSelectEl.appendChild(option);
-  }
-  if (selected && !list.includes(selected)) {
-    // No live list yet (no key / offline) → show the stored model plainly;
-    // otherwise it's a genuine off-list choice → mark it custom.
-    const customOption = document.createElement("option");
-    customOption.value = selected;
-    customOption.textContent = list.length ? `${selected} (custom)` : selected;
-    modelSelectEl.appendChild(customOption);
-  }
-  modelSelectEl.value = selected;
-  const modelShell = modelSelectEl.closest('.csel');
-  if (modelShell && modelShell._rebuildCustomSelect) {
-    modelShell._rebuildCustomSelect();
-  }
+  if (currentSettings.provider !== active) return;
+  fillModelSelect(modelSelectEl, active, selected);
+  applyModelAvailability();
 }
 
 function getProviderMeta(provider) {
@@ -1453,7 +1443,6 @@ function getProviderMeta(provider) {
       verifiedField: "openaiKeyVerified",
       modelField: "openaiModel",
       defaultModel: DEFAULT_SETTINGS.openaiModel,
-      models: getProviderModels("openai"),
       keyUrl: OPENAI_KEY_URL,
       keyPlaceholder: "sk-...",
       keyMaskPrefix: "sk-",
@@ -1467,7 +1456,6 @@ function getProviderMeta(provider) {
       verifiedField: "anthropicKeyVerified",
       modelField: "anthropicModel",
       defaultModel: DEFAULT_SETTINGS.anthropicModel,
-      models: getProviderModels("anthropic"),
       keyUrl: ANTHROPIC_KEY_URL,
       keyPlaceholder: "sk-ant-...",
       keyMaskPrefix: "sk-a",
@@ -1480,7 +1468,6 @@ function getProviderMeta(provider) {
     verifiedField: "geminiKeyVerified",
     modelField: "geminiModel",
     defaultModel: DEFAULT_SETTINGS.geminiModel,
-    models: getProviderModels("gemini"),
     keyUrl: GEMINI_KEY_URL,
     keyPlaceholder: "AIza...",
     keyMaskPrefix: "AIza",
@@ -1618,159 +1605,6 @@ function normalizeProvider(value) {
   return "gemini";
 }
 
-function initCustomSelects() {
-  document.querySelectorAll('.csel').forEach(shell => buildCustomSelect(shell));
-}
-
-function buildCustomSelect(shell) {
-  const select = shell.querySelector('select');
-  if (!select) return;
-
-  shell.querySelectorAll('.csel-trigger, .csel-panel').forEach(el => el.remove());
-
-  const trigger = document.createElement('button');
-  trigger.type = 'button';
-  trigger.className = 'csel-trigger';
-  trigger.setAttribute('aria-haspopup', 'listbox');
-  trigger.setAttribute('aria-expanded', 'false');
-  trigger.innerHTML =
-    '<span class="csel-val"></span>' +
-    '<span class="csel-chevron-sep"></span>' +
-    '<svg class="csel-chevron" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
-    '<path d="M4 6l4 4 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>' +
-    '</svg>';
-
-  const panel = document.createElement('div');
-  panel.className = 'csel-panel';
-  panel.setAttribute('role', 'listbox');
-  panel.hidden = true;
-
-  shell.insertBefore(trigger, select);
-  shell.insertBefore(panel, select);
-
-  function buildOptions() {
-    panel.innerHTML = '';
-    const frag = document.createDocumentFragment();
-    for (const child of select.children) {
-      if (child.tagName === 'OPTGROUP') {
-        const grp = document.createElement('div');
-        grp.className = 'csel-group';
-        grp.textContent = child.label;
-        frag.appendChild(grp);
-        for (const opt of child.children) frag.appendChild(makeItem(opt));
-      } else if (child.tagName === 'OPTION') {
-        frag.appendChild(makeItem(child));
-      }
-    }
-    panel.appendChild(frag);
-  }
-
-  function makeItem(opt) {
-    const item = document.createElement('div');
-    item.className = 'csel-item';
-    item.dataset.value = opt.value;
-    item.setAttribute('role', 'option');
-    if (opt.dataset.icon) {
-      const img = document.createElement('img');
-      img.className = 'csel-icon';
-      img.src = opt.dataset.icon;
-      img.alt = '';
-      img.setAttribute('aria-hidden', 'true');
-      const sep = document.createElement('span');
-      sep.className = 'csel-sep';
-      const txt = document.createElement('span');
-      txt.textContent = opt.textContent;
-      item.appendChild(img);
-      item.appendChild(sep);
-      item.appendChild(txt);
-    } else {
-      item.textContent = opt.textContent;
-    }
-    item.addEventListener('click', () => {
-      select.value = opt.value;
-      select.dispatchEvent(new Event('change', { bubbles: true }));
-      syncSelected();
-      close();
-    });
-    return item;
-  }
-
-  function syncSelected() {
-    const val = select.value;
-    const selOpt = select.options[select.selectedIndex];
-    trigger.querySelector('.csel-val').textContent = selOpt ? selOpt.textContent : '';
-    // Update icon + sep in trigger
-    trigger.querySelectorAll('.csel-icon, .csel-sep').forEach(el => el.remove());
-    if (selOpt && selOpt.dataset.icon) {
-      const sep = document.createElement('span');
-      sep.className = 'csel-sep';
-      const img = document.createElement('img');
-      img.className = 'csel-icon';
-      img.src = selOpt.dataset.icon;
-      img.alt = '';
-      img.setAttribute('aria-hidden', 'true');
-      trigger.prepend(sep);
-      trigger.prepend(img);
-    }
-    panel.querySelectorAll('.csel-item').forEach(item => {
-      const active = item.dataset.value === val;
-      item.classList.toggle('is-selected', active);
-      item.setAttribute('aria-selected', String(active));
-    });
-  }
-
-  function open() {
-    if (select.disabled) return;
-    panel.hidden = false;
-    trigger.setAttribute('aria-expanded', 'true');
-    shell.classList.add('is-open');
-    // Flip the panel above the trigger when it would overflow below the viewport.
-    shell.classList.remove('csel--up');
-    const rect = trigger.getBoundingClientRect();
-    const needed = Math.min(panel.scrollHeight, 200) + 8;
-    const spaceBelow = window.innerHeight - rect.bottom;
-    if (spaceBelow < needed && rect.top > spaceBelow) {
-      shell.classList.add('csel--up');
-    }
-    const sel = panel.querySelector('.csel-item.is-selected');
-    if (sel) sel.scrollIntoView({ block: 'nearest' });
-  }
-
-  function close() {
-    panel.hidden = true;
-    trigger.setAttribute('aria-expanded', 'false');
-    shell.classList.remove('is-open', 'csel--up');
-  }
-
-  // Mirror the native <select>'s disabled state onto the custom UI.
-  function syncDisabled() {
-    const disabled = !!select.disabled;
-    trigger.disabled = disabled;
-    shell.classList.toggle('csel--disabled', disabled);
-    if (disabled) close();
-  }
-
-  trigger.addEventListener('click', e => {
-    e.stopPropagation();
-    panel.hidden ? open() : close();
-  });
-
-  document.addEventListener('click', e => {
-    if (!shell.contains(e.target)) close();
-  });
-
-  buildOptions();
-  syncSelected();
-  syncDisabled();
-
-  shell._rebuildCustomSelect = () => {
-    buildOptions();
-    syncSelected();
-    syncDisabled();
-  };
-  shell._syncCustomSelectDisabled = syncDisabled;
-}
-
 function setStatus(message, tone, resetToReady) {
   const label = statusMsgText || statusMsg;
   label.textContent = message;
@@ -1782,7 +1616,7 @@ function setStatus(message, tone, resetToReady) {
   window.clearTimeout(statusResetTimer);
   if (resetToReady) {
     statusResetTimer = window.setTimeout(() => {
-      label.textContent = "Auto-save";
+      label.textContent = "Auto-save on";
       statusMsg.title = "Auto-save enabled";
       statusMsg.classList.remove("ok", "warn");
     }, 1400);

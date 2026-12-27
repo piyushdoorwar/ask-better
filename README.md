@@ -12,7 +12,7 @@ Get better AI responses without rewriting your prompts from scratch. AskBetter a
 ## What it does
 
 - **Ask Better** — an Optimize button appears in the ChatGPT, Gemini, and Claude prompt box (or trigger it with `Ctrl/Cmd+Shift+O`). Type your rough idea, optimize it, and review the result in a **non-destructive preview** — Accept, Regenerate, or Discard. Nothing replaces your text until you accept it.
-- **Phrase Better** — right-click any selected text anywhere on the web to clean it up: grammar, spelling, and punctuation fixed with minimal rewording. It shows **1–3 suggestions in a chooser** (configurable) so you pick before it replaces your text. A default-on **Natural line breaks** setting preserves existing structure and can add paragraph breaks at greetings, sign-offs, and concept shifts.
+- **Phrase Better** — right-click selected text in an editable field to clean it up. AskBetter corrects grammar, spelling, and punctuation with minimal rewording. Password and read-only fields are skipped. It shows **1–3 suggestions in a chooser** (configurable) so you pick before it replaces your text. A default-on **Natural line breaks** setting preserves existing structure and can add paragraph breaks at greetings, sign-offs, and concept shifts.
 - **Custom presets** — beyond the built-ins, define your own reusable rewrite styles (name + instruction) in Settings; they show up in the preset picker.
 - **Proportional, no fabrication** — rewrites match the length and specificity of your input and never invent requirements, facts, or details you didn't provide.
 
@@ -53,7 +53,7 @@ Plus **Custom presets** — add your own `{ name, instruction }` styles in Setti
 
 - No backend server — your prompts go directly from your browser to the AI provider you choose.
 - Settings, API keys, prompt history (last 100 rewrites) and a 30-day usage log are stored locally in `chrome.storage.local`. Never synced to the cloud. Clear them from History or Models → API key → **Clear stored key & data**.
-- API keys are read only by the extension's settings page and background worker — the scripts on ChatGPT, Claude and Gemini, and web pages, never see them.
+- The popup, settings page and background worker use locally stored keys. AskBetter sends API keys only to the corresponding provider. The scripts that insert the Optimize button receive a key availability flag.
 - The extension has no analytics or telemetry. (The website uses cookie-free Cloudflare Web Analytics.) Full details in the [privacy policy](https://askbetter.piyushdoorwar.com/policy/).
 
 ## Install from the Chrome Web Store
@@ -65,9 +65,11 @@ Plus **Custom presets** — add your own `{ name, instruction }` styles in Setti
 1. Click the AskBetter icon → **Open settings**.
 2. In **Models**, choose your provider (Gemini, OpenAI, or Anthropic Claude).
 3. Click **Add API key** next to the provider, paste your key and click **Verify key**. It saves on success and unlocks the model list.
-4. Pick a default preset. Done.
+4. Pick a model and a default preset.
 
-Then open ChatGPT, Gemini, or Claude and click the **Optimize** button (or press `Ctrl/Cmd+Shift+O`). The shortcut can be rebound at `chrome://extensions/shortcuts`.
+The model list refreshes daily and shows up to two options per provider. Choose Sonnet, Gemini Helium or Flash, or GPT Terra or Mini for more involved rewrites. For quick edits, try Haiku, Flash-Lite, Luna or Nano. Hover over a model to see its API ID. Availability depends on your key.
+
+Then open ChatGPT, Gemini, or Claude and click the **Optimize** button (or press `Ctrl/Cmd+Shift+O`). The popup shows Chrome’s assigned shortcut. Click it or **Set shortcut** to configure it.
 
 **Get an API key:**
 - Gemini: [aistudio.google.com/apikey](https://aistudio.google.com/apikey)

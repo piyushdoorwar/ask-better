@@ -278,16 +278,19 @@ function startAskBetter(site, siteToggleKey, selectors, options) {
       return;
     }
 
-    const prompt = readPromptText(targetInput).trim();
+    if (isBusy || tornDown || !targetInput.isConnected) return;
+    const original = readPromptText(targetInput);
+    const prompt = original.trim();
     if (!prompt) {
       showToast("Type a prompt first");
       return;
     }
 
-    await requestOptimization(targetInput, prompt, settings.defaultPreset);
+    await requestOptimization(targetInput, original, settings.defaultPreset);
   }
 
-  async function requestOptimization(targetInput, prompt, preset) {
+  async function requestOptimization(targetInput, original, preset) {
+    const prompt = original.trim();
     const token = ++optimizeSeq;
     setBusy(true, targetInput);
     const response = await sendMessage({
@@ -313,11 +316,16 @@ function startAskBetter(site, siteToggleKey, selectors, options) {
       return;
     }
 
+    if (!targetInput.isConnected || readPromptText(targetInput) !== original) {
+      showToast("Your prompt changed. Optimize again to use the latest text.");
+      return;
+    }
     const variants = Array.isArray(response.variants) && response.variants.length > 1
       ? response.variants.map((variant) => String(variant || ""))
       : [String(response.optimizedPrompt || "")];
     previewState = {
       input: targetInput,
+      original,
       prompt,
       preset,
       variants,
@@ -593,7 +601,7 @@ function startAskBetter(site, siteToggleKey, selectors, options) {
     }
     const state = previewState;
     const token = ++previewSeq;
-    setPreviewBusy(true);
+    setPreviewBusy(true, "refine");
     const response = await sendMessage({
       type: "ASKBETTER_REFINE",
       base,
@@ -654,21 +662,22 @@ function startAskBetter(site, siteToggleKey, selectors, options) {
     previewCard.style.left = `${left}px`;
   }
 
-  function setPreviewBusy(busy) {
-    if (!previewCard) {
-      return;
+  function setPreviewBusy(busy, action) {
+    if (!previewCard) return;
+    previewCard.classList.toggle("pf-preview-is-busy", busy);
+    previewCard.setAttribute("aria-busy", String(busy));
+    // The reply belongs to the current variant and revision. Keep Discard
+    // available while preventing new edits from being overwritten.
+    for (const btn of previewCard.querySelectorAll("button")) {
+      btn.disabled = busy && btn.dataset.action !== "discard";
     }
-    previewCard.classList.toggle("pf-preview-is-busy", !!busy);
-    previewCard.querySelectorAll("button[data-action]").forEach((btn) => {
-      btn.disabled = !!busy;
-    });
-    const regenerate = previewCard.querySelector(".pf-preview-regenerate");
-    if (regenerate) {
-      regenerate.textContent = busy ? "Regenerating..." : "Regenerate";
-    }
-    if (!busy) {
-      updateAcceptState();
-    }
+    previewCard.querySelector(".pf-preview-text").readOnly = busy;
+    previewCard.querySelector(".pf-preview-refine-input").readOnly = busy;
+    previewCard.querySelector(".pf-preview-refine-btn").textContent =
+      busy && action === "refine" ? "Refining…" : "Refine";
+    previewCard.querySelector(".pf-preview-regenerate").textContent =
+      busy && action !== "refine" ? "Regenerating…" : "Regenerate";
+    if (!busy) updateAcceptState();
   }
 
   function acceptPreview() {
@@ -689,6 +698,10 @@ function startAskBetter(site, siteToggleKey, selectors, options) {
     if (!input || !input.isConnected) {
       closePreview(false);
       showToast("The prompt box changed — optimize again.");
+      return;
+    }
+    if (readPromptText(input) !== previewState.original || input.disabled || input.readOnly) {
+      showToast("Your prompt changed. Copy the preview or optimize again.");
       return;
     }
     closePreview(false);

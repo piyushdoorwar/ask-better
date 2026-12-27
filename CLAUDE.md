@@ -32,7 +32,7 @@
 - **Type**: Chrome Extension (MV3)
 - **Brand**: AskBetter (orange/yellow accent color: `#e8991e`)
 - **License**: Not specified
-- **Version**: taken from the release tag (`v0.11.0` → manifest `0.11.0`); `manifest.json` in the repo is `0.0.0`
+- **Version**: Local builds read `manifest.json`. CI stamps the release tag into the packaged manifest.
 - **Website**: deployed to GitHub Pages from `/site/`
 
 Design philosophy: minimal, non-intrusive UI; local-first (no telemetry); instant one-click optimization of any prompt.
@@ -298,49 +298,45 @@ User selects provider & enters API key in the extension options page. Selection 
 
 ### Dynamic Model Lists (self-updating dropdowns)
 
-- **No hardcoded model lists.** Dropdowns are populated purely from each provider's **live** catalogue, so new flagship models appear and retired ones disappear with no code edit.
-- **Rewrite tiers only (Dec 2026).** After the noise filter, `pickRewriteModels()` keeps just the newest model of two tiers per provider, balanced first (it is what a stale selection heals to), then fast/cheap: Claude Sonnet + Haiku, Gemini Flash + Flash-Lite (stable only, no `-preview`), OpenAI Terra + Luna. Flagships (Opus, Fable, Mythos, Gemini Pro, GPT Astra/Sol) are slow and costly for rephrasing, so they are not offered. The tiers live in `REWRITE_MODEL_TIERS`; an account with none of them gets its three newest chat models instead of an empty list. `migrateModelsToRewriteTiers()` runs on install/update and moves a stored model outside the tiers to the seed (not on every startup, so an account without the tiers is never looped). `MODEL_FILTER_VERSION` in `ui/models.js` is 3, so lists cached under the old filter refresh at once.
-- On opening the popup/options (and on provider switch or key verify), the page calls `refreshProviderModels(provider)` (`ui/models.js`) → background `ASKBETTER_FETCH_MODELS` → `fetchModelsForProvider` hits `GET /v1/models` (Gemini `…/v1beta/models`, OpenAI, Anthropic). Results are **allow-listed to text chat models** (`isMainGeminiModel` only accepts `gemini-<ver>-(pro|flash|flash-lite)[-preview]` — so robotics, computer-use, image, TTS, live/audio, embedding, gemma, `-latest` aliases and dated previews never appear; `isMainOpenAIModel` accepts `gpt-<ver>[o][-word…]` / `o<n>[-word…]` minus `OPENAI_NON_CHAT` (audio, realtime, image, codex, deep-research, pro, turbo, chat-latest…); Anthropic keeps `claude-*`). Gemini is ordered by `compareGeminiModels` (version, then pro > flash > lite, stable before preview). Results are and **cached 24h** in `chrome.storage.local.modelCache` — at most one network call per provider per day.
-- **Sorted newest-first by the API's own timestamps** (OpenAI `created`, Anthropic `created_at`; Gemini by name, no timestamp field) so the newest model of each rewrite tier wins — no version list to maintain.
-- The background worker resolves the stored key itself and short-circuits with `MISSING_KEY` (no network) when none exists. Offline / before a key, the dropdown just shows the stored model (rendered plainly, no `(custom)` tag).
-- **Self-healing default:** `chooseModel()` keeps the stored selection when the live list still offers it; otherwise it snaps to the first live model (the balanced tier) and persists it (`savePartial` / `updateSettings`). So a deprecated default never strands the user.
-- **Background self-heal:** the pages above only heal when opened, so `background.js` heals too. `callProviderHealingModel()` wraps the Ask Better, Refine and Phrase Better calls: on a "model not found" style error (`isRetiredModelError`: 404 naming a model, or a 400 saying it is deprecated / retired / shut down) it fetches the live list, picks the seed model if offered or else the newest, retries once, stores it in `settings` and drops that provider's stale `modelCache` entry. Usage and history record the model that answered.
-- **Dropdown gating:** the model `<select>` is disabled (and a `.model-hint` is shown) until the active provider's key is saved & verified — `applyModelAvailability()` in both `ui/options.js` and `ui/popup.js`. The custom-select wrapper mirrors the native `disabled` via `shell._syncCustomSelectDisabled()` / the `csel--disabled` class. In options the dropdown re-enables immediately on a successful key test.
-- The only per-provider model constant left is the single **seed** in each `DEFAULT_SETTINGS` (`*Model`, kept in sync across `background.js`, `ui/options.js`, `ui/popup.js`) — a bootstrap value used before the first fetch; it self-heals once a live list loads. To tune what passes the noise filter, edit the `isMain*Model` predicates in `background.js`.
+- The worker uses `REWRITE_MODEL_TIERS` and `pickRewriteModels()` to offer at most two choices from each provider’s live list. The balanced and fast pairs are Sonnet and Haiku, Helium or Flash and Flash-Lite, and Terra or Mini and Luna or Nano. A catalogue with no matches stays empty.
+- Key verification and model discovery share `fetchModelsForProvider()`. Verification saves the filtered result with the key. `ui/models.js` caches results for 24 hours using filter version 4. Bump that version when changing the filter. A failed refresh can reuse a matching cache. A successful empty result disables the dropdown.
+- `chooseModel()` retains the user’s tier where possible. The worker also tries the same tier first when recovering from a retired model. `migrateModelsToRewriteTiers()` moves obsolete flagship picks to the seed on update. Keep the seed values in sync across the worker, popup and options.
+- `ui/select.js` implements the shared dropdown and keyboard behavior. The underlying value is always the API ID. `modelLabel()` formats the visible text.
 
 ### "Phrase Better" (Right-Click Context Menu)
 
 - User right-clicks any selected text on a webpage → "Re-phrase with AskBetter".
 - Runs entirely in the background worker (`handlePhraseBetterContextMenu`); works on **any** page, including those where `injected/styles.css` is not loaded.
 - Generates **1–3 distinct suggestions** in a single API call (configurable via `phraseBetterOptionCount`, default 2). Multi-variant output is requested via `buildSystemInstruction({ mode:"phrase_better", variantCount })` and parsed by `parsePhraseVariants`.
-- **Presets + adjustments** (parallel to Ask Better's presets): `phraseBetterPreset` picks the goal — `fix_grammar` (**default**, the original minimal-edit grammar fix), `rephrase`, `casual`, `formal` — resolved from `PHRASE_PRESET_INSTRUCTIONS` in `background.js`. Four optional, stackable modifier toggles (`phraseBetterKeepVoice`, `phraseBetterPolish`, `phraseBetterWit`, `phraseBetterHumanize`) append extra clauses via `getPhraseModifierClauses(settings)` and default off. `phraseBetterNewLines` defaults on: it preserves meaningful existing breaks and lets the model add natural breaks at greetings, sign-offs, and concept shifts. When enabled, Phrase Better requests a JSON `variants` array so escaped newlines survive multi-option parsing and are converted back to real line breaks for preview and insertion. `phraseBetterHumanize` strips AI tells (no em dashes, emojis, or robotic stock phrasing) and is written to apply without overriding the preset or other modifiers. The `phrase_better` branch of `buildSystemInstruction` reads these from `settings` (the passed `preset` arg is unused for this mode).
+- **Presets + adjustments** (parallel to Ask Better's presets): `phraseBetterPreset` picks the goal — `fix_grammar` (**default**, the original minimal-edit grammar fix), `rephrase`, `casual`, `formal` — resolved from `PHRASE_PRESET_INSTRUCTIONS` in `background.js`. Four optional, stackable modifier toggles (`phraseBetterKeepVoice`, `phraseBetterPolish`, `phraseBetterWit`, `phraseBetterHumanize`) append extra clauses via `getPhraseModifierClauses(settings)` and default off. `phraseBetterNewLines` defaults on: it preserves meaningful existing breaks and lets the model add natural breaks at greetings, sign-offs, and concept shifts. A single suggestion carries real paragraph breaks in plain text. Multiple suggestions use a JSON `variants` array. `phraseBetterHumanize` strips AI tells (no em dashes, emojis, or robotic stock phrasing) and is written to apply without overriding the preset or other modifiers. The `phrase_better` branch of `buildSystemInstruction` reads these from `settings` (the passed `preset` arg is unused for this mode).
 - Shows a **non-destructive chooser overlay** injected into the page (`showPhraseBetterChooserOnPage`, fully inline-styled): the user clicks a suggestion to apply it (flashes an "Applied" check), or dismisses via the close button / click-outside / `Esc`. It never auto-replaces the selection.
-- The selection context (text-input offsets or a cloned contenteditable `Range`) is captured **at context-menu time** by `capturePhraseBetterSelectionOnPage` and stored on the page's isolated-world global `window.__askBetterPhraseSelection`, so the rephrase can be applied to the original location even after the async request — the user doesn't have to keep the text selected. The chooser falls back to the live selection if the stored one is gone.
+- The selection context (text-input offsets or a cloned contenteditable `Range`) is captured **at context-menu time** by `capturePhraseBetterSelectionOnPage` and stored on the page's isolated-world global `window.__askBetterPhraseSelections`, so the rephrase can be applied to the original location even after the async request — the user doesn't have to keep the text selected. The chooser refuses to apply if the original target or selected text changed. Password and read-only fields are excluded.
 
 ### Structured Output (how the `variants` JSON is enforced and parsed)
 
-Any request that asks the model for a JSON `{ variants: [...] }` object — Phrase Better with `phraseBetterNewLines` on, and **any** multi-variant request (Ask Better or Phrase Better with a count > 1) — goes through two layers:
+Only multiple suggestions need a JSON wrapper. Both rewrite modes use the same two layers.
 
-1. **Enforced at the provider.** `wantsJsonOutput({ settings, mode, systemOverride, variantCount })` in `background.js` is the single predicate deciding whether JSON is requested; it deliberately mirrors the branches in `buildSystemInstruction` that print the JSON shape, so the prompt and the transport never disagree. When it is true: Gemini sets `generationConfig.responseMimeType` + `responseSchema` (constrained decoding), OpenAI sets `text.format = { type: "json_schema", strict: true }` on the Responses call, and Anthropic uses structured outputs (`output_config.format = { type: "json_schema", schema }`). **Never prefill an assistant turn** — every Claude model since the 4.6 generation 400s with "This model does not support assistant message prefill"; the request must end on the user turn. `refineText` passes a `systemOverride`, so it always stays plain text.
+1. **Enforced at the provider.** `wantsJsonOutput({ systemOverride, variantCount })` in `background.js` is the single predicate deciding whether JSON is requested; it deliberately mirrors the branches in `buildSystemInstruction` that print the JSON shape, so the prompt and the transport never disagree. When it is true: Gemini sets `generationConfig.responseMimeType` + `responseSchema` (constrained decoding), OpenAI sets `text.format = { type: "json_schema", strict: true }` on the Responses call, and Anthropic uses structured outputs (`output_config.format = { type: "json_schema", schema }`). **Never prefill an assistant turn** — every Claude model since the 4.6 generation 400s with "This model does not support assistant message prefill"; the request must end on the user turn. `refineText` passes a `systemOverride`, so it always stays plain text.
 2. **Repaired on the way in.** `parsePhraseVariants` no longer does a bare `JSON.parse`. It runs `stripCodeFences` → `looksLikeJsonOutput` → `extractJsonSlice` (balanced-bracket scan that tolerates a truncated tail) → `parseJsonLoose` (plain parse, then `repairJson`) → `salvageJsonStrings` (regex-extract the string literals) as a last resort. `repairJson` fixes the two failures that actually occur: literal control characters inside strings (a real line break where `\n` was required) and structures left unterminated by the token ceiling. `variantsFromJsonValue` accepts `variants` / `options` / `rewrites` / `results` / `text`, and `coerceVariantText` unwraps `[{text: "..."}]`-style elements.
 
 If every layer fails, `parsePhraseVariants` returns `[]` rather than handing the raw `{"variants": ...` text back as if it were a rewrite; `emptyOutputError(rawText)` then reports `UNPARSABLE_MODEL_OUTPUT` ("Model returned malformed output. Try again.") instead of the misleading `EMPTY_MODEL_OUTPUT`.
 
 **Plain-text fallback.** The legacy numbered (`1. ` / `2. `) split now runs only when `count > 1`, via `findVariantMarkers`, which accepts markers only while they run sequentially from 1. A single rewrite that *is* a numbered list used to be truncated to its first item; it is now returned intact.
 
-**Per-model tuning (Oct 2026 refresh):** all three providers bill thinking/reasoning tokens out of the output ceiling, so `MAX_OUTPUT_TOKENS` is 8192 and each call asks for the lightest thinking the model allows:
-- **Gemini** — `geminiThinkingConfig()`: Gemini 3+ gets `thinkingLevel: "low"`, 2.5 Pro gets `thinkingBudget: 128` (it cannot turn thinking off), 2.5 Flash/Flash-Lite get `thinkingBudget: 0`. `temperature: 0.1` is sent only below Gemini 3 (Google advises keeping Gemini 3 at its default 1.0).
-- **OpenAI** — `isOpenAIReasoningModel()` (gpt-5+ / o-series) adds `reasoning: { effort: "low" }`; `store: false`; `input` is a user message array.
-- **Anthropic** — `anthropicFeatures()` decides `output_config.effort: "low"` (Opus 4.5+, Sonnet/Opus/Fable/Mythos 4.6+, Haiku 5+; not Haiku 4.5, which rejects it) and structured output (4.5+, Opus 4.1). No `thinking` param is sent (the newest models can't disable it; effort controls it). On Fable/Mythos 5.1+, Opus 5+ and Sonnet 5.5+ it also sends `fallbacks: "default"` with `anthropic-beta: server-side-fallback-2026-07-01`, so a classifier refusal is retried server-side on another Claude model instead of surfacing as `MODEL_REFUSED` (Haiku has no server-side fallback). The reply may then carry a `fallback` block, which `extractAnthropicText` ignores; the cost estimate still prices the selected model.
+**Per-model tuning** keeps the output ceiling at 8192 to allow for hidden reasoning and longer inputs.
+- Gemini Helium and 3.5 Flash-Lite use minimal thinking. Other Gemini 3 Flash models use low. Gemini 2.5 Flash and Flash-Lite use a zero thinking budget.
+- OpenAI Responses calls use `store: false`. GPT-6.1 Terra and GPT-6 Luna skip reasoning for Phrase Better, grammar and clarity. Other reasoning calls use low effort.
+- Anthropic calls use API version 2026-10-21. Sonnet and Haiku use low effort and structured outputs where supported. Sonnet 5.5+ retains the existing provider-managed fallback.
+
 - Each optional field is **retried once without it** on a 400 that names it (`isOptionalParamRejection`), so a new model that rejects a knob degrades instead of failing. Empty responses are classified: refusal / safety block → `MODEL_REFUSED`, ran out of tokens → `OUTPUT_LIMIT` (`providerOutputError`, surfaced through `mapProviderError` via `error.code`).
-- Seeds: `gemini-3.8-flash`, `gpt-6.1-terra`, `claude-sonnet-5-5` (Dec 2026: `gemini-3.5-flash` is deprecated and auto-routed to 3.6 Flash).
+- The seeds are `gemini-helium`, `gpt-6.1-terra` and `claude-sonnet-5-6`.
 
 Earlier provider-call fixes: and `extractGeminiText` / `extractOpenAIText` / `extractAnthropicText` join response parts with `""` instead of `"\n"` (the old join injected line breaks that were never in the output and broke JSON strings). Gemini thought parts and OpenAI `reasoning` / `refusal` items are now filtered out.
 
 ### Usage Reports (local, 30-day)
 
 - A **Reports** panel (Common group, `section-reports`) shows a rolling 30-day usage dashboard: total requests, an Ask Better / Phrase Better split, and a stacked bar chart of daily request counts.
-- The chart is **Chart.js v4** (`ui/vendor/chart.umd.min.js`, vendored — MV3 blocks remote scripts), driven by `ui/reports.js`, laid out inside a bordered `.report-chart-card` with an HTML header (`.report-chart-title` + a **custom** `.report-legend`; Chart.js's built-in legend is disabled). A segmented toggle re-stacks the bars by **provider** or **app/mode**.
+- The chart is **Chart.js v4** (`ui/vendor/chart.umd.min.js`, vendored — MV3 blocks remote scripts), loaded on demand by `ui/reports.js` for reports with data, laid out inside a bordered `.report-chart-card` with an HTML header (`.report-chart-title` + a **custom** `.report-legend`; Chart.js's built-in legend is disabled). A segmented toggle re-stacks the bars by **provider** or **app/mode**.
 - **Single-hue amber palette** (`PROVIDER_GRAD` / `MODE_GRAD` + `*_SOLID` in `reports.js`) — every series is a shade of amber (no multi-colour), rendered as a vertical top→bottom **gradient** per bar via a scriptable `backgroundColor` + `makeGradient()`; legend dots use the flat `*_SOLID` colour. Bars have `borderRadius: 5` / `borderSkipped:"bottom"` (rounded tops), and both axes are visually hidden (grid/border/ticks off; y ticks off, x keeps subtle auto-skipped date ticks) for the clean card look.
 - Source data is the local `usageLog` (see State & Persistence) — `recordUsage()` in `background.js` appends one entry per successful Optimize / Phrase Better request; nothing is sent anywhere. `reports.js` reads it directly from `chrome.storage.local`, filters to 30 days, and renders lazily when the section is first opened (the canvas must be visible for Chart.js to size correctly).
 - **Deep-link / refresh safety:** `reports.js` exposes `window.AskBetterReports.render()`; `applyHashRoute()` in `options.js` calls it (next animation frame) when `#reports` is opened on refresh, since the section only becomes active *after* reports.js's own load-time check. `drawChart` also destroys any orphan `Chart.getChart(canvas)` before creating a new one to avoid the "Canvas is already in use" error on re-render.
@@ -423,7 +419,7 @@ Earlier provider-call fixes: and `extractGeminiText` / `extractOpenAIText` / `ex
 - **`customPresets`**: User-defined presets, array of `{ id, name, instruction }`
 - **`enableChatGPT` / `enableGemini` / `enableClaude`**: Per-surface injection toggles
 - **`uiPrefs.buttonOffsets`**: Draggable button offset per surface (`chatgpt`/`gemini`/`claude`)
-- **`modelCache`**: Live model lists per provider, `{ [provider]: { models: string[], ts } }`, refreshed at most every 24h (see Dynamic Model Lists). Stored at the top level, **not** inside `settings`.
+- **`modelCache`**: Live model lists per provider, `{ [provider]: { models: string[], ts, v } }`, refreshed at most every 24h (see Dynamic Model Lists). Stored at the top level, **not** inside `settings`.
 - **`usageLog`**: Local-only usage history for the Reports section — an array of `{ ts, provider, model, mode, inputTokens, outputTokens, costUsd }`, one entry per successful request, appended by `recordUsage()` in `background.js`. Pruned to the last 30 days (and capped at 5000) on every write; the Reports view also re-filters to 30 days on read and sums `costUsd` into the Est. cost stat. Never sent anywhere. Top-level key, not inside `settings`.
 - **`promptHistory`**: Local-only rewrite history for the History section — an array of `{ ts, original, optimized, preset, provider, model, mode }`, one entry per successful optimize/refine/phrase result, appended by `recordHistory()` in `background.js`. Capped to the most recent 100 (texts truncated to 4000 chars). Never sent anywhere. Top-level key, not inside `settings`.
 - **`settings.askBetterOptionCount`**: 1–3 (default 1) — number of rewrites the Optimize preview offers (Multi-variant Optimize).
@@ -434,26 +430,7 @@ Earlier provider-call fixes: and `extractGeminiText` / `extractOpenAIText` / `ex
 
 ### Popup Interface (`ui/popup.html`)
 
-The popup is shown when the user clicks the extension icon in the Chrome toolbar.
-
-```
-┌────────────────────────────────────┐
-│  AskBetter Settings                │  ← Header with brand
-├────────────────────────────────────┤
-│                                    │
-│  API Provider                      │
-│  [ OpenAI ▾ ]  [ Gemini ]  [ ... ] │  ← Provider selector
-│                                    │
-│  API Key                           │
-│  [ •••••••••••• ]  [ Show ]        │  ← Password-style input
-│                                    │
-│  Preset Category                   │
-│  [ Core Rewrite ▾ ]                │  ← Preset category selector
-│                                    │
-│  [ Settings ]  [ About ]           │  ← Navigation buttons
-│                                    │
-└────────────────────────────────────┘
-```
+The toolbar popup combines connection status and power controls in the header. The first card selects the provider and model. The second contains Ask Better and Phrase Better presets and Keep my voice. The footer links to the Chrome shortcut editor and extension settings. Key entry is in Settings.
 
 ### Options Page (`ui/options.html`)
 
@@ -593,7 +570,7 @@ Pushing a `v*` tag runs `.github/workflows/release.yml`:
 git tag v0.11.0 && git push origin v0.11.0
 ```
 
-1. **extension** — `node --check` on every script, then `scripts/package-extension.sh <tag>` builds `dist/askbetter-<ver>.zip` from `manifest.json`, `background.js`, `content/`, `injected/`, `ui/`, `assets/`, `LICENSE` (site/, store-assets/, scripts/ and docs stay out). The manifest `version` is **stamped from the tag**; a pre-release suffix (`-beta.1`) goes into `version_name`. **The tag is the only version source**: `manifest.json` in the repo stays at `0.0.0` (what *Load unpacked* shows for a dev build) and is never bumped by hand. The tag must be higher than the version live in the store.
+1. **extension** — `node --check` on every script, then `scripts/package-extension.sh <tag>` builds `dist/askbetter-<ver>.zip` from `manifest.json`, `background.js`, `content/`, `injected/`, `ui/`, `assets/`, `LICENSE` (site/, store-assets/, scripts/ and docs stay out). The manifest `version` is **stamped from the tag**; a pre-release suffix (`-beta.1`) goes into `version_name`. Keep the source manifest aligned with the local release candidate. Running the script without a tag uses that version. The tag must be higher than the version live in the store.
 2. **chrome-web-store** (stable tags only) — `.github/scripts/publish-extension.cjs` (shared with yamlet) signs a JWT with the `CWS_SERVICE_ACCOUNT_KEY` secret, uploads to Chrome Web Store API v2 for publisher `CWS_PUBLISHER_ID`, item `eelecokniegejkbbklgdpnhmhgfkfpif`, and submits for review. It skips with an annotation when the store already has that version or newer, or while an earlier submission is still in review/staged (re-run the job once it clears). Skipped with a warning if either secret is unset.
 3. **github-release** — creates (or attaches to) the GitHub release with the zip.
 
@@ -680,7 +657,7 @@ All color values are stored in `ui/theme.css` as CSS variables for easy theming.
 
 **Design language** (in `ui/theme.css`): flat, crisp and dense, modelled on a classic admin-console look. Surfaces ramp `--bg` → `--surface` (cards, sidebar, top bar) → `--surface-2` (inputs, hover) → `--surface-3` (raised/neutral badge); `--line` borders cards and controls, `--line-soft` divides rows inside a card. Radii are small: `--radius-sm: 6px` (buttons, inputs, badges), `--radius: 8px` (cards, nav pill), `--radius-lg: 10px` (dialogs). No gradients or glossy shadows on surfaces — elevation (`--shadow-lg`) is reserved for floating layers (select panel, modals, preview card). Shared primitives live in theme.css: `.btn` + `.btn-primary` (solid amber, `--accent-ink` text) / `.btn-secondary` (outlined) / `.btn-danger` (red outline); `.badge` (tinted pill with a `currentColor` dot) + `--accent`/`--success`/`--warning` variants; the custom select (`.csel-*`, panel floats 4px below/above the trigger); and the `.switch`/`.slider` toggle. Focus is a `--focus-ring` (3px amber halo). Labels are sentence-case 13px medium — no uppercase tracked micro-labels. The injected overlays mirror the same literals (10px card radius, `#3a3128` border, solid `#e8991e` accept/optimize buttons, segmented variant switcher).
 
-**Popup "Keep my voice" toggle**: the popup exposes the existing `keepUserVoice` setting via a toggle (`#keepUserVoiceToggle`, `ui/popup.js`), the same setting the options **Presets** section shows ("Keep user voice") and that `buildSystemInstruction` in `background.js` applies to Ask Better rewrites. The popup also renders a static, platform-aware `Ctrl/⌘ ⇧ O` shortcut hint (`#shortcutMod` set in `popup.js`).
+**Popup "Keep my voice" toggle**: the popup exposes the existing `keepUserVoice` setting via a toggle (`#keepUserVoiceToggle`, `ui/popup.js`), the same setting the options **Presets** section shows ("Keep user voice") and that `buildSystemInstruction` in `background.js` applies to Ask Better rewrites. The popup reads the assigned shortcut from `chrome.commands.getAll()`.
 
 **Icons are SVG, never emoji** — all visible UI glyphs (Optimize button sparkle, preview/chooser close & check) are inline SVGs using `fill`/`stroke: currentColor`, mirroring `site/assets/icons/`.
 

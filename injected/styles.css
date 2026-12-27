@@ -444,3 +444,35 @@
   background: rgba(232, 153, 30, 0.14);
   color: #f5ae3a;
 }
+
+.pf-preview-card {
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pf-preview-actions { flex-wrap: wrap; }
+.pf-preview-close:focus-visible,
+.pf-preview-variant:focus-visible {
+  outline: 2px solid #f5ae3a;
+  outline-offset: 2px;
+}
+
+@media (max-width: 430px) {
+  .pf-preview-actions { gap: 5px; }
+  .pf-preview-btn { padding-inline: 8px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes pf-enter {
+    from { opacity: 0; transform: translateY(4px); }
+  }
+  .pf-preview-card, .pf-busy-indicator {
+    animation: pf-enter 150ms ease-out;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-busy-spinner svg { animation: none; }
+  .pf-toast, .pf-preview-card *, .pf-optimize-btn { transition: none; }
+}

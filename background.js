@@ -1,13 +1,13 @@
 const DEFAULT_SETTINGS = {
   provider: "gemini",
   geminiApiKey: "",
-  geminiModel: "gemini-3.8-flash",
+  geminiModel: "gemini-helium",
   geminiKeyVerified: false,
   openaiApiKey: "",
   openaiModel: "gpt-6.1-terra",
   openaiKeyVerified: false,
   anthropicApiKey: "",
-  anthropicModel: "claude-sonnet-5-5",
+  anthropicModel: "claude-sonnet-5-6",
   anthropicKeyVerified: false,
   defaultPreset: "structured",
   askBetterOptionCount: 1,
@@ -128,7 +128,7 @@ const PRICING_PER_MTOK = {
     { test: /^gemini-3\.1-flash-lite/, input: 0.25, output: 1.50 },
     { test: /flash-lite/, input: 0.30, output: 2.50 },
     { test: /^gemini-2\.5-flash/, input: 0.30, output: 2.50 },
-    { test: /flash/, input: 1.50, output: 7.50 },
+    { test: /flash|helium/, input: 1.50, output: 7.50 },
     { test: /^gemini-2\.5-pro/, input: 1.25, output: 10.0 },
     { test: /pro/, input: 2.0, output: 12.0 },
     { test: /./, input: 1.50, output: 7.50 }
@@ -230,7 +230,7 @@ const PRESET_INSTRUCTIONS = {
   clarity: "Improve clarity while preserving intent, requirements, and details.",
   concise: "Make it concise without losing requirements, constraints, or key context.",
   structured:
-    "Rewrite into a clear, flowing, high-context prompt using natural narrative rather than section labels such as Context, Task, Constraints, Output Format, or Questions (unless the user explicitly asks for labeled sections). Scale the length to the substance of the input: keep short or vague inputs brief, and never expand a thin prompt into multiple padded paragraphs.",
+    "Write a clear, flowing narrative. Use prose without lists or section labels unless requested. Keep short or vague requests to one brief paragraph.",
   persuasive: "Rewrite to be more persuasive and outcomes-focused while preserving user intent and constraints.",
   executive: "Rewrite in executive style: clear, decisive, strategic, and optimized for quick stakeholder alignment.",
   coaching: "Rewrite in a supportive coaching style with motivation, accountability, and practical action steps.",
@@ -245,14 +245,10 @@ const PRESET_INSTRUCTIONS = {
 // Phrase Better presets (the right-click rephrase). "fix_grammar" is the default
 // and reproduces the original minimal-edit grammar-fix behavior.
 const PHRASE_PRESET_INSTRUCTIONS = {
-  fix_grammar:
-    "Fix grammar, spelling, punctuation, and obvious wording issues, making the smallest number of edits needed for the text to read cleanly and correctly. Preserve the original meaning, tone, wording, sentence order, and formatting as much as possible.",
-  rephrase:
-    "Reword the text for clarity and natural flow while keeping the same meaning and intent. You may restructure sentences, but do not introduce new information.",
-  casual:
-    "Rewrite in a relaxed, friendly, conversational tone suitable for a casual chat or message, while keeping the same meaning.",
-  formal:
-    "Rewrite in a polished, professional, and respectful tone suitable for formal communication, while keeping the same meaning."
+  fix_grammar: "Correct grammar, spelling, punctuation and obvious wording errors with minimal edits. Keep tone, wording, sentence order and formatting.",
+  rephrase: "Improve clarity and flow. Restructure sentences as needed.",
+  casual: "Use a relaxed, friendly chat tone.",
+  formal: "Use a polished, professional and respectful tone."
 };
 
 function normalizePhrasePreset(value) {
@@ -376,10 +372,6 @@ async function handleMessage(message) {
     return { ok: true, settings: toPublicSettings(settings) };
   }
 
-  if (message.type === "ASKBETTER_TEST_KEY") {
-    return await testKey(message.payload || {});
-  }
-
   if (message.type === "ASKBETTER_OPTIMIZE") {
     return await optimizePrompt(message);
   }
@@ -388,7 +380,9 @@ async function handleMessage(message) {
     return await refineText(message);
   }
 
-  if (message.type === "ASKBETTER_FETCH_MODELS") {
+  // A key check already lists models. Reuse that response to populate the
+  // dropdown instead of sending another authenticated GET after verification.
+  if (message.type === "ASKBETTER_TEST_KEY" || message.type === "ASKBETTER_FETCH_MODELS") {
     return await fetchModelsForProvider(message.payload || {});
   }
 
@@ -552,14 +546,7 @@ async function refineText(message) {
 }
 
 function buildRefineInstruction() {
-  return [
-    "You revise an existing piece of text according to a single change the user requests.",
-    "Apply only the requested change and keep everything else as close to the original as possible.",
-    "Do not invent concrete details the user did not provide.",
-    "Return only the revised text as plain text.",
-    "Do not include commentary, markdown fences, quotes, or explanations.",
-    "Keep the result complete and end with a complete sentence."
-  ].join(" ");
+  return "Apply only the requested change to the supplied text. Preserve other details and literal code. Invent nothing. Return the complete revision as plain text without commentary or wrappers.";
 }
 
 // Each callX returns { text, usage, truncated } where usage is
@@ -575,14 +562,8 @@ const MAX_OUTPUT_TOKENS = 8192;
 
 // Mirrors the branch in buildSystemInstruction that asks for a JSON object, so
 // the provider call can enforce that shape natively instead of hoping for it.
-function wantsJsonOutput({ settings, mode, systemOverride, variantCount }) {
-  if (systemOverride) {
-    return false;
-  }
-  if (Number(variantCount) > 1) {
-    return true;
-  }
-  return mode === "phrase_better" && (!settings || settings.phraseBetterNewLines !== false);
+function wantsJsonOutput({ systemOverride, variantCount }) {
+  return !systemOverride && Number(variantCount) > 1;
 }
 
 const VARIANTS_JSON_SCHEMA = {
@@ -608,11 +589,19 @@ async function callProvider({ provider, apiKey, model, prompt, preset, settings,
 // pages self-heal the dropdown, but only when they are opened, so without this
 // every rewrite would fail until the user happened to visit them. On a
 // "model not found" style error, pick a replacement from the live list (the
-// seed model when offered, else the newest), retry once, and store it.
+// same tier when offered, else the first), retry once, and store it.
 // Resolves to { result, model } where model is the one that answered.
 async function callProviderHealingModel(args) {
+  const storedModel = args.model;
+  // Also enforce the filter at request time in case an older open page
+  // writes a retired flagship selection back after the upgrade migration.
+  if (!isRewriteTierModel(args.provider, args.model)) {
+    args = { ...args, model: DEFAULT_SETTINGS[MODEL_SETTING_FIELD[args.provider]] };
+  }
   try {
-    return { result: await callProvider(args), model: args.model };
+    const result = await callProvider(args);
+    if (args.model !== storedModel) await persistHealedModel(args.provider, storedModel, args.model);
+    return { result, model: args.model };
   } catch (error) {
     if (!isRetiredModelError(error)) {
       throw error;
@@ -622,7 +611,7 @@ async function callProviderHealingModel(args) {
       throw error;
     }
     const result = await callProvider({ ...args, model: replacement });
-    await persistHealedModel(args.provider, args.model, replacement);
+    await persistHealedModel(args.provider, storedModel, replacement);
     return { result, model: replacement };
   }
 }
@@ -652,8 +641,8 @@ async function findReplacementModel(provider, apiKey, failedModel) {
   if (!models.length) {
     return "";
   }
-  const seed = DEFAULT_SETTINGS[MODEL_SETTING_FIELD[normalizeProvider(provider)]];
-  return models.includes(seed) ? seed : models[0];
+  const previousTier = rewriteTier(provider, failedModel);
+  return models.find((id) => rewriteTier(provider, id) === previousTier) || models[0];
 }
 
 function persistHealedModel(provider, failedModel, replacement) {
@@ -827,14 +816,6 @@ async function getProviderJson(url, headers) {
   });
 }
 
-// Key test: only the status matters, so the body is never read.
-async function getProviderStatus(url, headers) {
-  return await runProviderRequest(LIGHT_REQUEST_TIMEOUT_MS, async (signal) => {
-    const response = await fetch(url, { method: "GET", headers, signal });
-    return response.status;
-  });
-}
-
 // Model catalogues move faster than this extension ships, so the per-model
 // tuning below (thinking level, effort, structured output) is best effort. When
 // a model rejects one of those optional fields with a 400 that names it, the
@@ -864,6 +845,9 @@ function parseGeminiVersion(model) {
 // Rewriting is a light task; keep thinking as low as each family allows so it
 // stays fast and does not eat the output budget.
 function geminiThinkingConfig(model) {
+  if (model === "gemini-helium" || model === "gemini-3.5-flash-lite") {
+    return { thinkingLevel: "minimal" };
+  }
   const v = parseGeminiVersion(model);
   if (!v) {
     return null;
@@ -888,7 +872,7 @@ async function callGemini({ apiKey, model, prompt, preset, settings, mode, compl
   const generationConfig = { maxOutputTokens: MAX_OUTPUT_TOKENS };
   // Gemini 3+ is tuned for its default temperature (1.0) and Google warns that
   // lowering it can cause looping; older models rewrite more faithfully at 0.1.
-  if (!version || version.major < 3) {
+  if (version && version.major < 3) {
     generationConfig.temperature = 0.1;
   }
   if (wantsJson) {
@@ -966,7 +950,10 @@ async function callOpenAI({ apiKey, model, prompt, preset, settings, mode, compl
     store: false
   };
   if (isOpenAIReasoningModel(normalizedModel)) {
-    payload.reasoning = { effort: "low" };
+    // These models support skipping hidden reasoning for direct edits.
+    const directEdit = mode === "phrase_better" || preset === "grammar" || preset === "clarity";
+    const canSkip = normalizedModel === "gpt-6.1-terra" || normalizedModel === "gpt-6-luna";
+    payload.reasoning = { effort: directEdit && canSkip ? "none" : "low" };
   }
   if (wantsJsonOutput({ settings, mode, systemOverride, variantCount })) {
     payload.text = {
@@ -1045,21 +1032,23 @@ function anthropicFeatures(model) {
   const family = match[1];
   const major = Number(match[2]);
   const minor = match[3] ? Number(match[3]) : 0;
-  const version = major + minor / 10;
-  const structuredOutput = version >= 4.5 || (family === "opus" && version >= 4.1);
+  // Compare components independently so 4-10 cannot be mistaken for 5-0.
+  const atLeast = (v, m = 0) => major > v || (major === v && minor >= m);
+  const structuredOutput = atLeast(4, 5) || (family === "opus" && atLeast(4, 1));
   const effort = family === "haiku"
-    ? version >= 5
-    : version >= 4.6 || (family === "opus" && version >= 4.5);
+    ? atLeast(5)
+    : atLeast(4, 6) || (family === "opus" && atLeast(4, 5));
   // Server-side refusal fallbacks: when a safety classifier declines a request
   // (often a false positive on security-flavoured prompts), the API retries it
   // on a model of its choosing instead of returning an empty refusal. Offered
   // on Fable/Mythos 5.1+, Opus 5+ and Sonnet 5.5+; Haiku has no fallback.
   const refusalFallback = (family === "fable" || family === "mythos")
-    ? version >= 5.1
-    : family === "opus" ? version >= 5 : family === "sonnet" && version >= 5.5;
+    ? atLeast(5, 1)
+    : family === "opus" ? atLeast(5) : family === "sonnet" && atLeast(5, 5);
   return { structuredOutput, effort, refusalFallback };
 }
 
+const ANTHROPIC_VERSION = "2026-10-21";
 const ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
 async function callAnthropic({ apiKey, model, prompt, preset, settings, mode, completionPass, variantCount, systemOverride }) {
@@ -1097,7 +1086,7 @@ async function callAnthropic({ apiKey, model, prompt, preset, settings, mode, co
 
   const url = "https://api.anthropic.com/v1/messages";
   const baseHeaders = {
-    "anthropic-version": "2023-06-01",
+    "anthropic-version": ANTHROPIC_VERSION,
     "anthropic-dangerous-direct-browser-access": "true",
     "x-api-key": apiKey
   };
@@ -1124,7 +1113,12 @@ async function callAnthropic({ apiKey, model, prompt, preset, settings, mode, co
       if (!rejected) {
         throw error;
       }
-      const { [rejected.key]: _dropped, ...fallback } = attemptPayload;
+      const { [rejected.key]: rejectedConfig, ...fallback } = attemptPayload;
+      // A rejection of one option need not disable the other.
+      if (rejected.key === "output_config" && rejectedConfig.effort && rejectedConfig.format) {
+        if (/effort/i.test(error.message)) fallback.output_config = { format: rejectedConfig.format };
+        else if (/format|schema|structured/i.test(error.message)) fallback.output_config = { effort: rejectedConfig.effort };
+      }
       attemptPayload = fallback;
     }
   }
@@ -1187,41 +1181,34 @@ const GEMINI_CHAT_MODEL = /^gemini-\d+(\.\d+)?-(pro|flash|flash-lite)(-preview)?
 const OPENAI_NON_CHAT = /(audio|realtime|transcribe|tts|search|image|embedding|moderation|instruct|vision|codex|deep-research|computer|oss|pro|turbo|chat-latest|-\d+k)/;
 
 // The dropdown offers only models that suit a quick rewrite: per provider the
-// newest model of a balanced tier and of a fast, cheap tier, in that order (the
-// first entry is what a stale selection heals to). Flagships (Opus, Fable,
+// newest balanced model followed by the newest fast model. Flagships (Opus, Fable,
 // Gemini Pro, GPT Astra) are slow and costly for rephrasing, so they are left
 // out. The newest model of each tier is taken from the already sorted live
 // list, so new releases still appear without a code change.
 const REWRITE_MODEL_TIERS = {
-  anthropic: [/^claude-sonnet-/, /^claude-haiku-/],
-  gemini: [/^gemini-\d+(\.\d+)?-flash$/, /^gemini-\d+(\.\d+)?-flash-lite$/],
-  openai: [/^gpt-\d+(\.\d+)?-terra$/, /^gpt-\d+(\.\d+)?-luna$/]
+  anthropic: [/^claude-sonnet-\d+(-\d+)*$/, /^claude-haiku-\d+(-\d+)*$/],
+  gemini: [/^gemini-(helium|\d+(\.\d+)?-flash)$/, /^gemini-\d+(\.\d+)?-flash-lite$/],
+  openai: [/^gpt-\d+(\.\d+)?o?-(terra|mini)$/, /^gpt-\d+(\.\d+)?-(luna|nano)$/]
 };
-// If an account offers none of the tiers above, show a few of its newest chat
-// models rather than an empty dropdown.
-const REWRITE_MODEL_FALLBACK_COUNT = 3;
+
+function rewriteTier(provider, model) {
+  const id = String(model || "").toLowerCase();
+  return REWRITE_MODEL_TIERS[normalizeProvider(provider)].findIndex((tier) => tier.test(id));
+}
 
 function pickRewriteModels(provider, sortedIds) {
-  const ids = Array.isArray(sortedIds) ? sortedIds.filter(Boolean) : [];
-  const tiers = REWRITE_MODEL_TIERS[normalizeProvider(provider)] || [];
-  const picked = [];
-  for (const tier of tiers) {
-    const match = ids.find((id) => tier.test(String(id).toLowerCase()));
-    if (match && !picked.includes(match)) {
-      picked.push(match);
-    }
-  }
-  return picked.length ? picked : ids.slice(0, REWRITE_MODEL_FALLBACK_COUNT);
+  const ids = Array.isArray(sortedIds) ? sortedIds : [];
+  return REWRITE_MODEL_TIERS[normalizeProvider(provider)]
+    .map((tier) => ids.find((id) => tier.test(id)))
+    .filter(Boolean);
 }
 
 function isRewriteTierModel(provider, model) {
-  const tiers = REWRITE_MODEL_TIERS[normalizeProvider(provider)] || [];
-  const id = String(model || "").toLowerCase();
-  return tiers.some((tier) => tier.test(id));
+  return rewriteTier(provider, model) >= 0;
 }
 
 function isMainGeminiModel(id) {
-  return GEMINI_CHAT_MODEL.test(String(id || "").toLowerCase());
+  return id === "gemini-helium" || GEMINI_CHAT_MODEL.test(String(id || "").toLowerCase());
 }
 
 function isMainOpenAIModel(id) {
@@ -1234,6 +1221,9 @@ function isMainOpenAIModel(id) {
 // Gemini's list has no timestamps; order by version, then pro > flash > lite,
 // stable before preview, so the newest flagship lands on top.
 function compareGeminiModels(a, b) {
+  if (a === "gemini-helium" || b === "gemini-helium") {
+    return Number(b === "gemini-helium") - Number(a === "gemini-helium");
+  }
   const va = parseGeminiVersion(a);
   const vb = parseGeminiVersion(b);
   if (!va || !vb) return String(b).localeCompare(String(a));
@@ -1245,7 +1235,7 @@ function compareGeminiModels(a, b) {
 }
 
 async function fetchGeminiModels(apiKey) {
-  const data = await getProviderJson("https://generativelanguage.googleapis.com/v1beta/models", { "x-goog-api-key": apiKey });
+  const data = await getProviderJson("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", { "x-goog-api-key": apiKey });
   const all = Array.isArray(data.models) ? data.models : [];
   const ids = all
     .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes("generateContent"))
@@ -1269,8 +1259,8 @@ async function fetchOpenAIModels(apiKey) {
 }
 
 async function fetchAnthropicModels(apiKey) {
-  const data = await getProviderJson("https://api.anthropic.com/v1/models", {
-    "anthropic-version": "2023-06-01",
+  const data = await getProviderJson("https://api.anthropic.com/v1/models?limit=1000", {
+    "anthropic-version": ANTHROPIC_VERSION,
     "anthropic-dangerous-direct-browser-access": "true",
     "x-api-key": apiKey
   });
@@ -1283,79 +1273,6 @@ async function fetchAnthropicModels(apiKey) {
     .map((m) => String(m.id || ""))
     .filter(Boolean);
   return { ok: true, models: pickRewriteModels("anthropic", ids) };
-}
-
-async function testKey(payload) {
-  const settings = await readSettings();
-  const provider = normalizeProvider(payload.provider || settings.provider);
-  const apiKey = String(
-    payload.apiKey
-    || (
-      provider === "openai"
-        ? settings.openaiApiKey
-        : provider === "anthropic"
-          ? settings.anthropicApiKey
-          : settings.geminiApiKey
-    )
-    || ""
-  ).trim();
-
-  if (!apiKey) {
-    return { ok: false, code: "MISSING_KEY", message: "API key is missing." };
-  }
-  if (provider === "openai") {
-    return await testOpenAIKey(apiKey);
-  }
-  if (provider === "anthropic") {
-    return await testAnthropicKey(apiKey);
-  }
-  return await testGeminiKey(apiKey);
-}
-
-async function testGeminiKey(apiKey) {
-  return await testKeyAt("https://generativelanguage.googleapis.com/v1beta/models", {
-    "x-goog-api-key": apiKey
-  });
-}
-
-async function testOpenAIKey(apiKey) {
-  return await testKeyAt("https://api.openai.com/v1/models", {
-    Authorization: `Bearer ${apiKey}`
-  });
-}
-
-async function testAnthropicKey(apiKey) {
-  return await testKeyAt("https://api.anthropic.com/v1/models", {
-    "anthropic-version": "2023-06-01",
-    "anthropic-dangerous-direct-browser-access": "true",
-    "x-api-key": apiKey
-  });
-}
-
-async function testKeyAt(url, headers) {
-  let status;
-  try {
-    status = await getProviderStatus(url, headers);
-  } catch (error) {
-    if (error && error.code === "TIMEOUT") {
-      return mapProviderError(error);
-    }
-    return { ok: false, code: "NETWORK_ERROR", message: "Network error while testing key." };
-  }
-  if (status >= 200 && status < 300) {
-    return { ok: true, message: "API key is valid." };
-  }
-  if (status === 401 || status === 403) {
-    return { ok: false, code: "UNAUTHORIZED", message: `Invalid API key (${status}).` };
-  }
-  if (status === 429) {
-    return { ok: false, code: "RATE_LIMIT", message: "Rate limit reached (429)." };
-  }
-  return {
-    ok: false,
-    code: "PROVIDER_ERROR",
-    message: `Provider error (${status}).`
-  };
 }
 
 function extractGeminiText(data) {
@@ -1441,121 +1358,33 @@ function readApiErrorMessage(body) {
 }
 
 function buildSystemInstruction({ preset, settings, mode, completionPass, variantCount }) {
-  if (mode === "phrase_better") {
-    const count = Number(variantCount) > 1 ? Math.min(Math.round(Number(variantCount)), 3) : 1;
-    const useNewLines = !settings || settings.phraseBetterNewLines !== false;
-    const presetClause =
-      PHRASE_PRESET_INSTRUCTIONS[normalizePhrasePreset(settings && settings.phraseBetterPreset)] ||
-      PHRASE_PRESET_INSTRUCTIONS.fix_grammar;
-    const modifierClauses = getPhraseModifierClauses(settings);
-    const jsonShape = JSON.stringify({
-      variants: Array.from({ length: count }, (_value, index) => `rewrite ${index + 1}`)
-    });
-    // Multi-option asks for JSON below even when newlines are off, so the
-    // provider-level JSON mode never contradicts what the instruction requests.
-    const newLineClauses = useNewLines
-      ? [
-        "Preserve all meaningful line and paragraph breaks from the original text.",
-        "You may add natural line breaks where they improve readability, such as between a greeting and the message, before a sign-off, or between distinct concepts in a longer message. Do not add breaks arbitrarily or change meaning, tone, voice, details, or emphasis to create them.",
-        `Return valid JSON only in exactly this shape: ${jsonShape}. Encode each line break inside a JSON string as \\n. Do not wrap the JSON in markdown fences.`
-      ]
-      : [];
-
-    if (count > 1) {
-      const parts = [
-        `You transform the user-selected text and provide ${count} alternative versions.`,
-        presetClause,
-        "Each variant must preserve the original meaning and intent, and must not add new claims, examples, or instructions that were not present in the original.",
-        ...modifierClauses,
-        ...newLineClauses,
-        `Return exactly ${count} variants and nothing else.`,
-        "Make the variants meaningfully distinct from each other in phrasing."
-      ];
-      if (!useNewLines) {
-        parts.push(
-          `Return valid JSON only in exactly this shape: ${jsonShape}. Do not wrap the JSON in markdown fences.`,
-          "Do not add any other commentary, labels, markdown, bullets, headings, or explanations."
-        );
-      }
-      return parts.join(" ");
-    }
-
-    const parts = [
-      "You transform the user-selected text.",
-      presetClause,
-      "Preserve the original meaning and intent.",
-      "Do not add new claims, examples, or instructions that were not present in the original.",
-      ...modifierClauses,
-      ...newLineClauses
-    ];
-
-    if (!useNewLines) {
-      parts.push(
-        "Return only the rewritten text as plain text.",
-        "Do not add commentary, labels, markdown, bullets, or explanations."
-      );
-    }
-
-    if (completionPass) {
-      parts.push("Previous output looked incomplete. Return the full rewritten text from the original selection.");
-    }
-
-    return parts.join(" ");
-  }
-
-  const instruction = getPresetInstruction(preset, settings);
-  const customGuidance = String(settings && settings.customPromptAdditions ? settings.customPromptAdditions : "").trim();
-  const keepUserVoice = !!(settings && settings.keepUserVoice);
-  const count = Number(variantCount) > 1 ? Math.min(Math.round(Number(variantCount)), 3) : 1;
+  const count = Math.min(3, Math.max(1, Math.round(Number(variantCount)) || 1));
+  const phrase = mode === "phrase_better";
   const parts = [
-    "You rewrite prompts for end users.",
-    count > 1
-      ? `Return exactly ${count} alternative rewritten prompts and nothing else.`
-      : "Return only one rewritten prompt as plain text.",
-    "Do not include commentary, markdown fences, or explanations.",
-    "Preserve all critical requirements and constraints from the original prompt.",
-    "Do not invent concrete details the user did not provide — no specific facts, names, numbers, dates, audiences, tools, or domain requirements. When a detail is missing, keep it general instead of fabricating it.",
-    "Keep the rewrite proportional to the input: a short, simple, or vague prompt must produce a short rewrite. Never pad length for its own sake.",
-    "The rewritten prompt must be complete and end with a complete sentence.",
-    `Preset behavior: ${instruction}`
+    phrase ? "Edit the selected text." : "Rewrite the prompt.",
+    "Never answer or execute it. Preserve intent, constraints, language, code, commands, paths and tool names. Invent no details."
   ];
 
-  if (count > 1) {
-    parts.push(
-      `Make the ${count} rewrites meaningfully distinct in approach or emphasis while all honoring the preset and the original intent.`
-    );
-    // JSON rather than "1. / 2." lines: a rewrite that itself contains a
-    // numbered list is indistinguishable from a variant boundary in that format.
-    parts.push(
-      `Return valid JSON only in exactly this shape: ${JSON.stringify({
-        variants: Array.from({ length: count }, (_value, index) => `rewrite ${index + 1}`)
-      })}. Encode any line break inside a JSON string as \\n. Do not wrap the JSON in markdown fences.`
-    );
+  if (phrase) {
+    parts.push(PHRASE_PRESET_INSTRUCTIONS[normalizePhrasePreset(settings?.phraseBetterPreset)]);
+    parts.push(...getPhraseModifierClauses(settings));
+    if (settings?.phraseBetterNewLines !== false) {
+      parts.push("Keep existing breaks. Add natural breaks only for greetings, sign-offs or changes of topic.");
+    }
+  } else {
+    parts.push("Match length to substance. Keep vague requests general. Finish every sentence.");
+    parts.push(getPresetInstruction(preset, settings));
+    if (settings?.keepUserVoice) parts.push("Keep the user's voice, tone and cadence.");
+    const guidance = String(settings?.customPromptAdditions || "").trim();
+    if (guidance) parts.push(`User guidance overrides preset style: ${guidance}`);
   }
 
-  if (preset === "structured") {
-    parts.push(
-      "For the structured preset, write in cohesive, flowing narrative (not bullet lists). You may add light, generic framing to make the request well-formed, but only generic scaffolding — never concrete specifics the user did not give. For short or vague inputs, keep it to one short paragraph or a couple of sentences; reserve multiple paragraphs for inputs that already contain substantial detail."
-    );
-  }
-
-  if (keepUserVoice) {
-    parts.push(
-      "Preserve the user's voice: keep their tone, cadence, and phrasing style where possible while improving quality."
-    );
-  }
-
-  if (customGuidance) {
-    parts.push("Additional user guidance is provided below and should take priority over default preset style when they conflict.");
-    parts.push(`Additional user guidance: ${customGuidance}`);
-  }
-
-  if (completionPass) {
-    parts.push(
-      "Previous rewrite appeared incomplete. Regenerate the full prompt from scratch and ensure no sentence is cut off."
-    );
-  }
-
+  if (completionPass) parts.push("Redo the full rewrite without cutting it short.");
+  // Plain text already carries paragraph breaks. Only alternatives need a
+  // wrapper, including on models that fall back to instruction-only JSON.
+  parts.push(count > 1
+    ? `Return only JSON with exactly ${count} distinct rewrites: {"variants":[${Array(count).fill('"..."').join(",")}]}. Escape line breaks as \\n.`
+    : "Return only the complete rewrite as plain text, without commentary or wrappers.");
   return parts.join(" ");
 }
 
@@ -1727,8 +1556,7 @@ function isSiteEnabled(settings, site) {
 // The dropdowns now offer only rewrite-tier models (REWRITE_MODEL_TIERS). On
 // install or update, move a stored model outside those tiers (an Opus, Pro or
 // flagship pick from an older version) to the seed, so it does not keep being
-// used just because the popup was never reopened. Runs on install/update only:
-// an account without the tiers keeps whatever the dropdown offered it.
+// used just because the popup was never reopened. Runs on install/update only.
 async function migrateModelsToRewriteTiers() {
   await enqueueStorageWrite(async () => {
     const stored = await chrome.storage.local.get(["settings"]);
@@ -1873,7 +1701,7 @@ async function handlePhraseBetterContextMenu(info, tab) {
   const tokenCount = response.usage && Number(response.usage.totalTokens) > 0 ? Number(response.usage.totalTokens) : 0;
   const shown = await showPhraseBetterChooserInTab(tab.id, info.frameId, response.options, tokenCount, nonce);
   if (!shown) {
-    await showPageToastInTab(tab.id, info.frameId, "Phrase Better works in editable text fields.");
+    await showPageToastInTab(tab.id, info.frameId, "Selection changed. Select the text again.");
   }
 }
 
@@ -1997,7 +1825,7 @@ function parsePhraseVariants(raw, { count = 1, preserveNewLines = false, expectJ
       continue;
     }
     candidate = candidate.replace(/\r\n?/g, "\n").trim();
-    if (preserveNewLines && !parsedJson && !candidate.includes("\n")) {
+    if (expectJson && preserveNewLines && !parsedJson && !candidate.includes("\n")) {
       candidate = candidate.replace(/\\r\\n|\\n|\\r/g, "\n");
     }
     const key = candidate.toLowerCase();
@@ -2308,10 +2136,12 @@ function capturePhraseBetterSelectionOnPage(nonce) {
   let captured = null;
   const active = document.activeElement;
   const isTextInput = active instanceof HTMLTextAreaElement
-    || (active instanceof HTMLInputElement && /^(text|search|url|email|tel|password)$/i.test(active.type || "text"));
+    || (active instanceof HTMLInputElement && /^(text|search|url|email|tel)$/i.test(active.type || "text"));
 
+  if (active instanceof HTMLInputElement && !isTextInput) return { ok: false };
+  if (isTextInput && (active.readOnly || active.disabled)) return { ok: false };
   if (isTextInput && typeof active.selectionStart === "number" && typeof active.selectionEnd === "number" && active.selectionEnd > active.selectionStart) {
-    captured = { type: "input", el: active, start: active.selectionStart, end: active.selectionEnd };
+    captured = { type: "input", el: active, start: active.selectionStart, end: active.selectionEnd, original: active.value };
   } else {
     const selection = window.getSelection();
     if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
@@ -2323,7 +2153,7 @@ function capturePhraseBetterSelectionOnPage(nonce) {
         ? anchorNode.closest("[contenteditable='true'], [contenteditable='plaintext-only']")
         : null;
       if (editableRoot) {
-        captured = { type: "contenteditable", range: range.cloneRange(), editableRoot };
+        captured = { type: "contenteditable", range: range.cloneRange(), editableRoot, original: range.toString() };
       }
     }
   }
@@ -2382,55 +2212,25 @@ function showPhraseBetterChooserOnPage(options, tokenCount, nonce) {
     return { ok: false, reason: "NO_OPTIONS" };
   }
 
-  // Prefer the selection this request captured at context-menu time (keyed by
-  // its nonce, so a second right-click cannot redirect it); fall back to the
-  // live selection if it is still present and the stored one is gone.
-  let captured = null;
-  let anchorRect = null;
-
-  const stored = selections[selectionKey] || null;
-  if (stored && stored.type === "input" && stored.el && stored.el.isConnected) {
-    captured = stored;
-    anchorRect = stored.el.getBoundingClientRect();
-  } else if (stored && stored.type === "contenteditable" && stored.range && stored.editableRoot && stored.editableRoot.isConnected) {
-    captured = stored;
-    try {
-      anchorRect = stored.range.getBoundingClientRect();
-    } catch (_error) {
-      anchorRect = null;
+  // Never substitute a new selection after a navigation or editor remount.
+  const captured = selections[selectionKey];
+  const isUnchanged = () => {
+    if (!captured) return false;
+    if (captured.type === "input") {
+      const el = captured.el;
+      return el.isConnected && !el.disabled && !el.readOnly && el.type !== "password"
+        && el.value === captured.original;
     }
-  }
-
-  if (!captured) {
-    const active = document.activeElement;
-    const isTextInput = active instanceof HTMLTextAreaElement
-      || (active instanceof HTMLInputElement && /^(text|search|url|email|tel|password)$/i.test(active.type || "text"));
-
-    if (isTextInput && typeof active.selectionStart === "number" && typeof active.selectionEnd === "number" && active.selectionEnd > active.selectionStart) {
-      captured = { type: "input", el: active, start: active.selectionStart, end: active.selectionEnd };
-      anchorRect = active.getBoundingClientRect();
-    } else {
-      const selection = window.getSelection();
-      if (selection && selection.rangeCount > 0 && !selection.isCollapsed) {
-        const range = selection.getRangeAt(0);
-        const anchorNode = range.commonAncestorContainer && range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
-          ? range.commonAncestorContainer
-          : range.commonAncestorContainer && range.commonAncestorContainer.parentElement;
-        const editableRoot = anchorNode && anchorNode.closest
-          ? anchorNode.closest("[contenteditable='true'], [contenteditable='plaintext-only']")
-          : null;
-        if (editableRoot) {
-          captured = { type: "contenteditable", range: range.cloneRange(), editableRoot };
-          anchorRect = range.getBoundingClientRect();
-        }
-      }
-    }
-  }
-
-  if (!captured) {
+    const { range, editableRoot } = captured;
+    return editableRoot.isConnected && editableRoot.isContentEditable
+      && editableRoot.contains(range.commonAncestorContainer)
+      && !range.collapsed && range.toString() === captured.original;
+  };
+  if (!isUnchanged()) {
     forgetSelection();
-    return { ok: false, reason: "UNEDITABLE_SELECTION" };
+    return { ok: false, reason: "SELECTION_CHANGED" };
   }
+  const anchorRect = (captured.el || captured.range).getBoundingClientRect();
 
   const dispatch = (target, type) => {
     if (!target) {
@@ -2444,6 +2244,7 @@ function showPhraseBetterChooserOnPage(options, tokenCount, nonce) {
   };
 
   const applyText = (nextText) => {
+    if (!isUnchanged()) return false;
     if (captured.type === "input") {
       const el = captured.el;
       // Single-line inputs cannot represent newlines; keep word boundaries intact
@@ -2457,6 +2258,7 @@ function showPhraseBetterChooserOnPage(options, tokenCount, nonce) {
         // Ignore focus failures.
       }
       try {
+        if (!isUnchanged()) return false;
         el.setRangeText(replacementText, captured.start, captured.end, "end");
       } catch (_error) {
         const value = String(el.value || "");
@@ -2681,7 +2483,9 @@ function showPhraseBetterChooserOnPage(options, tokenCount, nonce) {
       if (applyText(variant)) {
         confirmApplied();
       } else {
-        cleanup();
+        card.setAttribute("role", "status");
+        card.textContent = "Couldn’t apply this rewrite. Select the text again.";
+        window.setTimeout(cleanup, 2400);
       }
     });
 
@@ -2712,8 +2516,13 @@ function showPhraseBetterChooserOnPage(options, tokenCount, nonce) {
 
   card.style.top = `${top}px`;
   card.style.left = `${left}px`;
+  if (window.matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+    card.animate([{ opacity: 0, transform: "translateY(4px)" }, { opacity: 1, transform: "none" }],
+      { duration: 150, easing: "ease-out" });
+  }
 
   window.setTimeout(() => {
+    if (closed) return;
     document.addEventListener("keydown", onKeydown, true);
     document.addEventListener("pointerdown", onOutside, true);
   }, 0);
@@ -2762,7 +2571,9 @@ function showPageToastOnPage(message) {
   toast.style.boxShadow = "0 8px 24px rgba(0, 0, 0, 0.35)";
   toast.style.pointerEvents = "none";
   toast.style.opacity = "0";
-  toast.style.transition = "opacity 120ms ease, transform 120ms ease";
+  if (window.matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+    toast.style.transition = "opacity 120ms ease, transform 120ms ease";
+  }
 
   document.documentElement.appendChild(toast);
   requestAnimationFrame(() => {
@@ -2820,10 +2631,10 @@ function showPageBusyIndicatorOnPage(message, nonce) {
       <span style="width:14px;height:14px;display:inline-flex;align-items:center;justify-content:center;">
         <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false" style="width:14px;height:14px;display:block;animation:askbetter-page-busy-spin 900ms linear infinite;">
           <circle cx="12" cy="12" r="8.5" fill="none" stroke="rgba(245,245,245,0.22)" stroke-width="3" stroke-linecap="round" stroke-dasharray="20 34"></circle>
-          <circle cx="12" cy="3.5" r="2" fill="#ff6a1a"></circle>
-          <circle cx="20.5" cy="12" r="2" fill="#ff6a1a" opacity="0.92"></circle>
-          <circle cx="12" cy="20.5" r="2" fill="#ff6a1a" opacity="0.72"></circle>
-          <circle cx="3.5" cy="12" r="2" fill="#ff6a1a" opacity="0.48"></circle>
+          <circle cx="12" cy="3.5" r="2" fill="#f5ae3a"></circle>
+          <circle cx="20.5" cy="12" r="2" fill="#f5ae3a" opacity="0.92"></circle>
+          <circle cx="12" cy="20.5" r="2" fill="#f5ae3a" opacity="0.72"></circle>
+          <circle cx="3.5" cy="12" r="2" fill="#f5ae3a" opacity="0.48"></circle>
         </svg>
       </span>
       <span data-askbetter-busy-text></span>
@@ -2835,7 +2646,7 @@ function showPageBusyIndicatorOnPage(message, nonce) {
   if (!styleTag) {
     styleTag = document.createElement("style");
     styleTag.id = "askbetter-page-busy-style";
-    styleTag.textContent = "@keyframes askbetter-page-busy-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }";
+    styleTag.textContent = "@media (prefers-reduced-motion: no-preference) { @keyframes askbetter-page-busy-spin { to { transform: rotate(360deg); } } }";
     document.documentElement.appendChild(styleTag);
   }
 
@@ -2847,7 +2658,7 @@ function showPageBusyIndicatorOnPage(message, nonce) {
   const placement = (() => {
     const active = document.activeElement;
     const isTextInput = active instanceof HTMLTextAreaElement
-      || (active instanceof HTMLInputElement && /^(text|search|url|email|tel|password)$/i.test(active.type || "text"));
+      || (active instanceof HTMLInputElement && /^(text|search|url|email|tel)$/i.test(active.type || "text"));
     if (isTextInput) {
       return active.getBoundingClientRect();
     }

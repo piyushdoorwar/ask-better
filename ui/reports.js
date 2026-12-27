@@ -235,7 +235,7 @@
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        animation: { duration: 220 },
+        animation: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 220 },
         interaction: { mode: "index", intersect: false },
         scales: {
           x: {
@@ -268,11 +268,35 @@
     });
   }
 
+  // Avoid parsing the chart library on every settings visit. It is bundled
+  // locally and only needed for a report with data.
+  let chartReady;
+  function loadChart() {
+    if (!chartReady) {
+      chartReady = new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = chrome.runtime.getURL("ui/vendor/chart.umd.min.js");
+        script.onload = resolve;
+        script.onerror = reject;
+        document.head.appendChild(script);
+      });
+    }
+    return chartReady;
+  }
+
   async function render() {
     await loadUsage();
     const win = buildWindow();
     updateRange(win);
     updateStats();
+    if (entries.length) {
+      try {
+        await loadChart();
+      } catch (_error) {
+        chartReady = null;
+        el("reportEmpty").textContent = "Couldn’t load the chart. Reopen Reports to retry.";
+      }
+    }
     drawChart(win);
   }
 
